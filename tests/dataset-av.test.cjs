@@ -213,7 +213,8 @@ test('scenes and frame plans respect time ranges, sample caps, and minimum cut s
   assert.deepEqual(selectCuts(metrics, 0.2, 0.4), [1.5, 2.5]);
   assert.deepEqual(frameTimes(1, 3, 'uniform', 2), [1.5, 2.5]);
   assert.deepEqual(frameTimes(1, 3, 'interval', 0.75), [1, 1.75, 2.5]);
-  assert.throws(() => frameTimes(0, 60, 'interval', 0.25), /上限/);
+  assert.equal(frameTimes(0, 60, 'interval', 0.25).length, 240);
+  assert.throws(() => frameTimes(0, 61, 'interval', 0.25), /上限/);
 });
 
 test('shot sampling chooses internal midpoints for every estimated shot, including a single-shot range', () => {
@@ -225,7 +226,8 @@ test('shot sampling chooses internal midpoints for every estimated shot, includi
     { shot: 2, frameInShot: 2, start: 3, end: 5, requestedTime: 4.5 },
   ]);
   assert.deepEqual(shotFramePlan(1, 3, [], 1), [{ shot: 1, frameInShot: 1, start: 1, end: 3, requestedTime: 2 }]);
-  assert.throws(() => shotFramePlan(0, 7, [1, 2, 3, 4, 5, 6], 4), /24/);
+  assert.equal(shotFramePlan(0, 7, [1, 2, 3, 4, 5, 6], 4).length, 28);
+  assert.throws(() => shotFramePlan(0, 61, Array.from({ length: 60 }, (_, i) => i + 1), 4), /240/);
 });
 
 test('ROI recomposition positions a cropped source within a letterboxed output', () => {

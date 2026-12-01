@@ -1,0 +1,6 @@
+// Original DataBeauty model weights. License and provenance: ./MODELS.html
+(function (root, weights) {
+  "use strict";
+  if (typeof module === "object" && module.exports) module.exports = weights;
+  else (root.DataBeautyModelWeights ||= Object.create(null))["denoise"] = weights;
+})(globalThis, {"id":"db-patch-denoise-v1","architecture":"shared-difference-relu","slope":[1.0443750619888306,1.1574039459228516,1.1606690883636475,1.1464742422103882,0.9659610986709595,1.3111809492111206,1.4546985626220703],"bias":[0.0632857233285904,0.07085874676704407,0.07550212740898132,0.0723571926355362,0.028880499303340912,-0.2149888128042221,-0.22307299077510834],"readout":[0.1641656458377838,0.20480190217494965,0.22085469961166382,0.21123740077018738,0.10158320516347885,-0.3462899327278137,-0.5469606518745422]});

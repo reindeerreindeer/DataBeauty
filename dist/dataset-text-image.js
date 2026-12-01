@@ -5,6 +5,7 @@
   const Core = isNode ? require("./core.js") : root.DataBeautyCore;
   const Keywords = isNode ? require("./text-keywords.js") : root.DataBeautyTextKeywords;
   const Sentiment = isNode ? require("./text-sentiment.js") : root.DataBeautyTextSentiment;
+  const Inference = isNode ? require("./local-inference.js") : root.DataBeautyLocalInference;
   const locale = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
   const percentage = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
   const structured = /\.(?:csv|tsv|json|jsonl|ndjson)$/i;
@@ -25,7 +26,7 @@
     controls: true, lowercase: true, urls: false, htmlTags: false, dedupe: true, dropEmpty: true, redactContacts: false,
     minTokens: 0, maxTokens: 0,
     tokenizer: "word", chunkLength: 128, overlap: 24, sequenceLength: 128, vocabSize: 4000,
-    augmentation: "swap", variants: 0, seed: 42
+    augmentation: "swap", variants: 0, seed: 42, sentimentEngine: "rules"
   };
   const imageDefaults = {
     width: 256, height: 256, resize: "contain", rotation: 0, flip: false, brightness: 0, contrast: 100,
@@ -278,8 +279,10 @@
     return augmented;
   }
 
-  function prepareText(records, options = {}) {
+  function prepareText(records, options = {}, model = null) {
     const settings = { ...textDefaults, ...options };
+    const neural = settings.sentimentEngine === "neural";
+    if (neural && !model?.classify) throw new Error("情感模型权重尚未加载。");
     if (options.overlap === undefined) settings.overlap = Math.min(settings.overlap, settings.chunkLength - 1);
     if (!Number.isInteger(settings.overlap) || settings.overlap < 0 || settings.overlap >= settings.chunkLength) {
       throw new Error("重叠词元数须小于分块长度。");
@@ -345,7 +348,7 @@
       documents.push({
         ...(redactContacts ? { ...reference, fields: maskFields(record.fields, redactions.fields) } : record),
         cleaned, tokens: modelTokens,
-        sentiment: Sentiment.analyze(analysisText)
+        sentiment: neural ? model.classify(analysisText) : Sentiment.analyze(analysisText)
       });
     }
 
@@ -378,7 +381,7 @@
       }
     }
     return {
-      settings, documents, duplicateCount, emptyCount, droppedEmpty: removalCounts.empty, removed, removalCounts,
+      settings, modelId: neural ? model.id : null, documents, duplicateCount, emptyCount, droppedEmpty: removalCounts.empty, removed, removalCounts,
       redactions, vocabulary, frequencies, ids, positions, modelStopTokens, keywords: analyzer.summary()
     };
   }
@@ -460,14 +463,25 @@
   }
 
   function processPixels(pixels, width, height, settings = {},
-    levels = settings.levels === "percentile" ? luminanceWindow(pixels) : null) {
+    levels = settings.levels === "percentile" ? luminanceWindow(pixels) : null, model = null, diagnostics = null) {
+    const neural = settings.denoise === "neural";
+    if (neural) {
+      if (!model?.enhance) throw new Error("降噪模型权重尚未加载。");
+      const enhanced = model.enhance(pixels, width, height);
+      pixels = enhanced.pixels;
+      if (diagnostics) {
+        diagnostics.changedPixels = enhanced.changedPixels;
+        diagnostics.visiblePixels = enhanced.visiblePixels;
+        diagnostics.meanAbsoluteDelta = enhanced.meanAbsoluteDelta;
+      }
+    }
     const median = settings.denoise === "median";
     const denoise = median || settings.denoise === "mean";
     const neighbors = median ? new Uint32Array(9) : null;
     const ordered = median ? new Uint32Array(9) : null;
     const gain = (settings.contrast ?? 100) / 100;
     const brightness = settings.brightness ?? 0;
-    const output = new Uint8ClampedArray(pixels);
+    const output = neural ? pixels : new Uint8ClampedArray(pixels);
     if (!denoise && !levels?.applied && gain === 1 && !brightness && settings.channels !== "grayscale") return output;
     const levelGain = levels?.applied ? 255 / (levels.high - levels.low) : 1;
     const stretch = (value) => Math.min(255, Math.max(0, (value - levels.low) * levelGain));
@@ -696,7 +710,7 @@
     return canvas;
   }
 
-  function imageShape(image, settings, variant) {
+  function imageShape(image, settings, variant, model) {
     const { width, height } = settings;
     const sourceWidth = image.naturalWidth || image.width;
     const sourceHeight = image.naturalHeight || image.height;
@@ -716,19 +730,20 @@
     context.drawImage(image, -sourceWidth / 2, -sourceHeight / 2);
     const raw = context.getImageData(0, 0, width, height).data;
     const levels = settings.levels === "percentile" ? luminanceWindow(raw) : null;
-    const pixels = processPixels(raw, width, height, { ...settings, brightness: settings.brightness + variant.brightness }, levels);
+    const enhancement = model ? {} : null;
+    const pixels = processPixels(raw, width, height, { ...settings, brightness: settings.brightness + variant.brightness }, levels, model, enhancement);
     const segmentation = settings.segment === "off" ? null : segmentPixels(pixels, settings.threshold, settings.segment);
-    return { pixels, segmentation, levels };
+    return { pixels, segmentation, levels, enhancement };
   }
 
-  function processedImageEntry(image, original, source, index, variantIndex, settings) {
+  function processedImageEntry(image, original, source, index, variantIndex, settings, model) {
     const variant = imageVariant(source, variantIndex, settings);
     const { width, height } = settings;
-    const { pixels, segmentation, levels } = imageShape(image, settings, variant);
+    const { pixels, segmentation, levels, enhancement } = imageShape(image, settings, variant, model);
     const thumbnail = (canvas) => sampleCanvas(canvas, width, height).canvas.toDataURL();
     const preview = thumbnail(colorCanvas(pixels, width, height));
     return {
-      source, index, variantIndex, variant, original, preview, width, height, levels,
+      source, index, variantIndex, variant, original, preview, width, height, levels, enhancement,
       ...imageStats(pixels),
       mask: segmentation ? thumbnail(maskCanvas(segmentation.mask, width, height)) : "",
       foreground: segmentation ? thumbnail(colorCanvas(segmentation.foreground, width, height)) : "",
@@ -759,10 +774,10 @@
     return String(entry.index + 1).padStart(4, "0") + "-" + safeFilename(leaf) + suffix;
   }
 
-  async function imageFiles(asset, entry, settings, only) {
+  async function imageFiles(asset, entry, settings, only, model) {
     return withImage(asset, async (image) => {
       const { width, height } = settings;
-      const { pixels, segmentation } = imageShape(image, settings, entry.variant);
+      const { pixels, segmentation } = imageShape(image, settings, entry.variant, model);
       const name = imageExportName(entry);
       const output = [];
       if (!only || only === "image") {
@@ -893,9 +908,10 @@
       '</div>' + statusNotes(errors);
   }
 
-  function countSentiment(documents) {
-    const counts = new Map(Object.values(Sentiment.labels).map(label => [label, 0]));
-    for (const document of documents) {
+  function countSentiment(result) {
+    const labels = Object.values(Sentiment.labels).filter(label => !result.modelId || label !== Sentiment.labels.mixed);
+    const counts = new Map(labels.map(label => [label, 0]));
+    for (const document of result.documents) {
       const label = document.sentiment.label;
       counts.set(label, counts.get(label) + 1);
     }
@@ -908,16 +924,29 @@
   }
 
   const sentimentRuleNote = "中性依据明确的中性表达或客观记录。混合表示同一条记录含有正向和负向线索。";
+  const sentimentModelNote = "模型为中英文短评给出正向、中性、负向三个归一化分值。训练使用合成语料，分值未经真实评论校准。";
 
-  function sentimentSummary(counts, total) {
+  function sentimentSummary(counts, total, modelId) {
     const unresolved = counts.get(Sentiment.labels.unknown);
     const identified = total - unresolved;
+    if (modelId) return "本地模型 " + modelId + " 已分析 " + format(total) + " 条保留记录，其中 " +
+      format(identified) + " 条给出类别，" + format(unresolved) + " 条证据不足。";
     return "在 " + format(total) + " 条保留记录中，" + format(identified) + " 条有判定线索" +
       (total ? "（" + percent(identified / total) + "）" : "") + "，" + format(unresolved) + " 条证据不足。";
   }
 
   function sentimentRows(result, label = "") {
     const documents = label ? result.documents.filter(row => row.sentiment.label === label) : result.documents;
+    if (result.modelId) {
+      const table = textCleanedTable({ ...result, documents: documents.slice(0, 10) });
+      const names = ["情感标签", "正向分值", "中性分值", "负向分值", "模型判定说明", "来源", "原始行", "清洗文本"];
+      const rows = table.rows.map(row => names.map((name, index) => {
+        const value = row[table.columns.indexOf(name)];
+        return index >= 1 && index <= 3 ? percent(value) : value;
+      }));
+      return displayedTable(names, rows) + (rows.length ? '<p class="ti-note">显示 ' + format(rows.length) + ' / ' +
+        format(documents.length) + ' 条。清洗 CSV 包含全部记录、分值和词表覆盖率。</p>' : '');
+    }
     const columns = ["情感标签", "得分", "判定线索", "来源", "行", ...(result.settings.redactContacts ? [] : ["原文"]), "清洗后"];
     const rows = documents.slice(0, 10).map(row => [row.sentiment.label, format(row.sentiment.score),
       sentimentEvidence(row.sentiment) || "—", row.source, row.row, ...(result.settings.redactContacts ? [] : [row.text]), row.cleaned]);
@@ -926,12 +955,13 @@
   }
 
   function sentimentResult(result) {
-    const counts = countSentiment(result.documents);
+    const counts = countSentiment(result);
     return '<section class="ti-sentiment-result" data-ti-sentiment aria-label="情感分析"><h4>情感分析</h4>' +
       '<div class="ti-columns">' + bars("情感分布", [...counts.keys()], [...counts.values()]) +
       '<div class="ti-sentiment-details"><p class="ti-note" data-ti-sentiment-summary>' +
-      sentimentSummary(counts, result.documents.length) + '</p><p class="ti-note">' + sentimentRuleNote +
-      '得分为正向线索数减负向线索数。</p><label class="field">筛选判定样本<select data-ti-sentiment-filter><option value="">全部标签</option>' +
+      sentimentSummary(counts, result.documents.length, result.modelId) + '</p><p class="ti-note">' +
+      (result.modelId ? sentimentModelNote : sentimentRuleNote + '得分为正向线索数减负向线索数。') +
+      '</p><label class="field">筛选判定样本<select data-ti-sentiment-filter><option value="">全部标签</option>' +
       Array.from(counts, ([label, count]) => '<option value="' + escaped(label) + '"' + (count ? '' : ' disabled') + '>' +
         escaped(label) + '（' + format(count) + '）</option>').join('') + '</select></label></div></div>' +
       '<div class="ti-sentiment-preview" data-ti-sentiment-rows>' + sentimentRows(result) + '</div></section>';
@@ -1029,6 +1059,17 @@
 
   function textCleanedTable(result) {
     const originalColumn = result.settings.redactContacts ? [] : ["原文"];
+    if (result.modelId) {
+      return {
+        columns: ["来源", "原始行", ...originalColumn, "清洗文本", "词元数", "情感标签", "模型最高分", "正向分值", "中性分值",
+          "负向分值", "词表覆盖率", "输入截断", "模型判定说明", "情感模型", "其他字段"],
+        rows: result.documents.map(row => {
+          const { label, score, scores, coverage, truncated, reason } = row.sentiment;
+          return [row.source, row.row, ...(originalColumn.length ? [row.text] : []), row.cleaned, row.tokens.length, label, score,
+            ...(scores || [null, null, null]), coverage, truncated, reason || "三类最高分", result.modelId, row.fields ? JSON.stringify(row.fields) : ""];
+        })
+      };
+    }
     return {
       columns: ["来源", "原始行", ...originalColumn, "清洗文本", "词元数", "情感标签", "情感得分", "识别线索数", "其他字段", "判定线索"],
       rows: result.documents.map((row) => [row.source, row.row, ...(originalColumn.length ? [row.text] : []), row.cleaned, row.tokens.length,
@@ -1058,6 +1099,7 @@
       "输出对比度", "原图透明比例", "输出透明比例", "前景比例"];
     if (includeToneDetails) columns.push("原图近黑比例", "输出近黑比例", "原图近白比例", "输出近白比例",
       "拉伸黑点", "拉伸白点", "已应用亮度拉伸");
+    if (result.modelId) columns.push("降噪模型", "模型改变像素数", "模型处理可见像素数", "模型通道平均绝对改变量");
     return { columns, rows: result.entries.map((entry) => [
       entry.source, entry.variantIndex, entry.original.width, entry.original.height, entry.width, entry.height,
       entry.original.luminance, entry.luminance, entry.original.contrast, entry.contrast,
@@ -1065,7 +1107,8 @@
       ...(includeToneDetails ? [
         entry.original.shadowFraction, entry.shadowFraction, entry.original.highlightFraction, entry.highlightFraction,
         entry.levels?.low ?? null, entry.levels?.high ?? null, entry.levels?.applied ?? null
-      ] : [])
+      ] : []),
+      ...(result.modelId ? [result.modelId, entry.enhancement.changedPixels, entry.enhancement.visiblePixels, entry.enhancement.meanAbsoluteDelta] : [])
     ]) };
   }
 
@@ -1087,7 +1130,11 @@
         ["近白比例（≥250）", percent(before.highlightFraction), percent(entry.highlightFraction)],
         ["透明像素占比", percent(before.transparentFraction), percent(entry.transparentFraction)],
         ["前景占比", "—", percent(entry.foregroundFraction)],
-        ...levelRow
+        ...levelRow,
+        ...(entry.enhancement ? [
+          ["模型改变像素数 / 可见像素数", "—", format(entry.enhancement.changedPixels) + " / " + format(entry.enhancement.visiblePixels)],
+          ["模型通道平均绝对改变量（0–255）", "—", format(entry.enhancement.meanAbsoluteDelta)]
+        ] : [])
       ]) + '<p class="ti-note">原图指标来自最长边 240 像素以内的缩略采样。亮度和近黑、近白比例按像素透明度加权。张量为 ' +
       entry.height + ' × ' + entry.width + ' × ' + (settings.channels === "grayscale" ? 1 : 3) +
       '（HWC），归一化方式为 ' + mode + '。透明像素以白底合成后进入张量。</p></article>' +
@@ -1100,7 +1147,9 @@
     return '<h3>图像处理结果</h3>' + metricGrid([
       ["处理图像", format(base.length)], ["输出版本", format(entries.length)], ["输出尺寸", settings.width + " × " + settings.height],
       ["掩码数量", settings.segment === "off" ? "—" : format(entries.length)]
-    ]) + '<label class="field ti-inspect">对比图像<select data-ti-inspect>' +
+    ]) + (result.modelId ? '<p class="ti-note">本地降噪模型 ' + escaped(result.modelId) +
+      '。像素改变量以几何变换后的输入和降噪输出计算，单位为 8 位 RGB 通道值。</p>' : '') +
+      '<label class="field ti-inspect">对比图像<select data-ti-inspect>' +
       entries.map((entry, index) => '<option value="' + index + '">' + escaped(entry.source) +
         (entry.variantIndex ? ' · 增强 ' + entry.variantIndex : ' · 基础') + '</option>').join("") + '</select></label>' +
       '<div data-ti-comparison>' + imageComparison(entries[0], settings) + '</div>' + statusNotes(errors);
@@ -1109,7 +1158,7 @@
   function evidenceFor(family, dataset, result) {
     if (family === "text") {
       const top = keywordTable(result, 12);
-      const counts = countSentiment(result.documents);
+      const counts = countSentiment(result);
       const total = result.documents.length;
       const name = result.settings.redactContacts ? maskContacts(dataset.name || "") : dataset.name;
       return {
@@ -1124,13 +1173,14 @@
           "按本次语料词频创建 " + result.vocabulary.length + " 个词表项目，含补齐和未知词元。",
           keywordSummary(result.keywords),
           "关键词共 " + format(result.keywords.terms.length) + " 种，词云绘制 " + format(result.cloudTerms.length) + " 种。",
-          sentimentSummary(counts, total),
-          sentimentRuleNote,
+          sentimentSummary(counts, total, result.modelId),
+          result.modelId ? sentimentModelNote : sentimentRuleNote,
           ...(result.settings.applyStopwordsToModel ? ["模型分词前过滤 " + format(result.modelStopTokens) + " 个停用词词元。"] : [])
         ],
         suggestions: [
           "训练评估时先划分数据，再在训练集拟合词表和生成增强；同一来源记录的分块和增强需在同一数据划分中。",
-          "情感分析依据中英文词语、短语及局部否定规则。抽查反讽、专业术语和证据不足的记录。"
+          result.modelId ? "结合原文抽查反讽、长文本、专业术语、褒贬并存和证据不足的记录。" :
+            "情感分析依据中英文词语、短语及局部否定规则。抽查反讽、专业术语和证据不足的记录。"
         ],
         tables: [
           ...(top.rows.length ? [{ caption: "关键词频", headers: top.columns, rows: top.rows }] : []),
@@ -1146,11 +1196,14 @@
     }
     const after = result.entries[0];
     const rows = imageMetricsTable(result, false);
+    const enhancement = result.modelId ? enhancementTotals(result.entries) : null;
     return {
       title: dataset.name + " · 图像诊断",
       findings: [
         "处理 " + result.entries.filter((entry) => !entry.variantIndex).length + " 张原图，共 " + result.entries.length + " 个输出版本。",
         "输出尺寸为 " + after.width + " × " + after.height + " 像素。",
+        ...(enhancement ? ["本地降噪模型 " + result.modelId + " 改变了 " + format(enhancement.changedPixels) + " / " +
+          format(enhancement.visiblePixels) + " 个可见像素，每通道平均绝对改变量为 " + format(enhancement.meanAbsoluteDelta) + "（0–255）。"] : []),
           ...(result.settings.levels === "percentile" ? ["以逐图亮度分位点拉伸 " +
             result.entries.filter((entry) => entry.levels?.applied).length + " 个输出版本。"] : []),
         result.settings.segment === "off" ? "本次未启用二值分割。" : "分割结果包含二值掩码和带透明背景的前景。"
@@ -1159,6 +1212,42 @@
       tables: [{ headers: rows.columns, rows: rows.rows.slice(0, 15) }],
       plots: [{ title: "首张结果图像亮度分布（%）", type: "bar", labels: imageLevelLabels, values: after.histogram.map((value) => Math.round(value * 1000) / 10) }]
     };
+  }
+
+  function enhancementTotals(entries) {
+    let changedPixels = 0, visiblePixels = 0, total = 0;
+    for (const { enhancement } of entries) {
+      changedPixels += enhancement.changedPixels;
+      visiblePixels += enhancement.visiblePixels;
+      total += (enhancement.meanAbsoluteDelta || 0) * enhancement.visiblePixels;
+    }
+    return { changedPixels, visiblePixels, meanAbsoluteDelta: visiblePixels ? total / visiblePixels : null };
+  }
+
+  function exportedSettings(settings) {
+    if (!settings.redactContacts) return { ...settings };
+    return { ...settings, textColumn: maskContacts(settings.textColumn),
+      customStopwords: maskContacts(settings.customStopwords), protectedKeywords: maskContacts(settings.protectedKeywords) };
+  }
+
+  function runRecord(family, result) {
+    const settings = exportedSettings(result.settings);
+    if (result.modelId) settings.modelId = result.modelId;
+    if (family === "text") {
+      const counts = Array.from(countSentiment(result), ([label, count]) => ["情感 · " + label, count]);
+      return { title: "文本预处理", settings, metrics: { 保留记录数: result.documents.length, 筛除记录数: result.removed.length,
+        模型输入分块数: result.positions.length, ...Object.fromEntries(counts) } };
+    }
+    const entries = result.entries;
+    const visible = entries.filter(entry => Number.isFinite(entry.luminance));
+    const metrics = { 处理图像数: entries.filter(entry => !entry.variantIndex).length, 输出版本数: entries.length };
+    if (visible.length) metrics.输出平均亮度 = visible.reduce((sum, entry) => sum + entry.luminance, 0) / visible.length;
+    if (result.modelId) {
+      const totals = enhancementTotals(entries);
+      metrics.模型改变像素数 = totals.changedPixels;
+      if (totals.meanAbsoluteDelta !== null) metrics.模型通道平均绝对改变量 = totals.meanAbsoluteDelta;
+    }
+    return { title: "图像预处理", settings, metrics };
   }
 
   function selectField(defaults, key, label, options) {
@@ -1193,7 +1282,10 @@
         number("chunkLength", "每块词元数", 1, 4096) +
         number("overlap", "相邻块重叠词元", 0, 4095) +
         number("sequenceLength", "编码长度（补齐／截断）", 1, 4096) +
-        number("vocabSize", "词表上限（另加 2 特殊项）", 1, 50000) + '</div>' +
+        number("vocabSize", "词表上限（另加 2 特殊项）", 1, 50000) +
+        choice("sentimentEngine", "情感分析方法", [["rules", "词语与否定规则"], ["neural", "本地中英文短评模型"]]) + '</div>' +
+        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行从本站读取约 99 KiB 权重，文本在浏览器内计算。' +
+        '模型最多读取前 256 个中文字或英文词，输出正向、中性、负向分值。<a href="./models/MODELS.html" target="_blank" rel="noopener">模型与训练数据说明</a></p>' +
         '<details class="ti-expand"><summary>清洗规则</summary><div class="ti-checks">' +
         check("controls", "移除控制字符") + check("collapse", "合并连续空白") + check("lowercase", "转小写") +
         check("urls", "移除网址") + check("htmlTags", "移除简单 HTML 标签") +
@@ -1233,13 +1325,15 @@
         choice("resize", "缩放方式", [["contain", "等比适应，透明补边"], ["cover", "等比填满，居中裁切"], ["stretch", "拉伸至输出尺寸"]]) +
         choice("rotation", "顺时针旋转", [[0, "0°"], [90, "90°"], [180, "180°"], [270, "270°"]]) +
         number("contrast", "对比度（100 为原值）", 0, 300) + number("brightness", "亮度偏移", -255, 255) +
-        choice("denoise", "降噪", [["none", "关闭"], ["mean", "3 × 3 均值滤波"], ["median", "3 × 3 中值滤波"]]) +
+        choice("denoise", "降噪", [["none", "关闭"], ["mean", "3 × 3 均值滤波"], ["median", "3 × 3 中值滤波"], ["neural", "本地神经网络降噪"]]) +
         choice("levels", "逐图亮度拉伸", [["none", "关闭"], ["percentile", "2%–98% 亮度分位"]]) +
         choice("segment", "阈值分割", [["off", "关闭"], ["bright", "亮部为前景"], ["dark", "暗部为前景"]]) +
         number("threshold", "亮度阈值（0–255）", 0, 255) +
         choice("channels", "图像与张量通道", [["rgb", "RGB 三通道"], ["grayscale", "灰度单通道"]]) +
         choice("normalization", "张量归一化", [["unit", "缩放到 [0, 1]"], ["signed", "缩放到 [-1, 1]"], ["standard", "逐图逐通道 z 分数"]]) +
         '</div><div class="ti-checks">' + checkField(imageDefaults, "flip", "水平翻转") + '</div>' +
+        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行从本站读取约 0.8 KiB 权重，图像在浏览器内计算。' +
+        '适用于轻度至中度颗粒噪声，请对照细节与纹理。<a href="./models/MODELS.html" target="_blank" rel="noopener">模型与训练数据说明</a></p>' +
         '<p class="ti-note">亮度拉伸以缩放、旋转后的可见像素计算黑白点（按透明度加权）。像素先降噪再拉伸，然后调整对比度和亮度。</p>' +
         '<details class="ti-expand"><summary>图像增强</summary><div class="ti-fields">' +
         number("variants", "每张图增加版本", 0, 5) + number("seed", "随机种子", 0, 4294967295) +
@@ -1276,7 +1370,7 @@
   }
 
   function mount(host, options) {
-    const { family, download, downloadZip, saveTable, onDiagnostic } = options;
+    const { family, download, downloadZip, saveTable, onDiagnostic, onRun } = options;
     const isText = family === "text";
     const label = isText ? "文本" : "图像";
     const defaults = isText ? textDefaults : imageDefaults;
@@ -1432,8 +1526,18 @@
       try {
         if (!current()) return;
         let next;
+        let model = null;
+        if (settings.sentimentEngine === "neural" || settings.denoise === "neural") {
+          status("正在加载本地" + (isText ? "情感" : "降噪") + "模型权重…");
+          if (!Inference) throw new Error("本地模型组件加载失败，请刷新页面后重试。");
+          model = await Inference.load(isText ? "sentiment" : "denoise");
+          if (!current()) return;
+          status("正在浏览器内运行" + label + "模型…");
+          await nextFrame();
+          if (!current()) return;
+        }
         if (isText) {
-          next = prepareText(selection.records, settings);
+          next = prepareText(selection.records, settings, model);
         } else {
           const entries = [];
           const errors = [];
@@ -1446,7 +1550,7 @@
                 const original = originalImage(image);
                 for (let variant = 0; variant <= settings.variants; variant++) {
                   if (!current()) break;
-                  entries.push(processedImageEntry(image, original, source, index, variant, settings));
+                  entries.push(processedImageEntry(image, original, source, index, variant, settings, model));
                   await nextFrame();
                 }
               });
@@ -1455,7 +1559,7 @@
             }
           }
           if (!entries.length) throw new Error(errors[0] || "没有生成输出图像。");
-          next = { entries, settings, errors };
+          next = { entries, settings, errors, model, modelId: model?.id || null };
         }
         if (!current()) return;
         const results = find("results");
@@ -1487,6 +1591,7 @@
           }
         }
         status(isText && !result.documents.length ? "本次没有保留记录。可下载处理包核对筛除记录。" : "处理完成。");
+        onRun?.(runRecord(family, result));
         onDiagnostic?.(evidenceFor(family, dataset, result));
       } catch (error) {
         if (current()) status(error.message, true);
@@ -1512,12 +1617,13 @@
         if (!current()) return;
         status("正在生成第 " + (index + 1) + " / " + entries.length + " 个输出…");
         try {
-          const items = await imageFiles(byIndex.get(entry.index), entry, settings);
+          const items = await imageFiles(byIndex.get(entry.index), entry, settings, null, currentResult.model);
           produced.push({
             source: entry.source, source_index: entry.index + 1, variant: entry.variantIndex, transform: entry.variant,
             input_shape: [entry.original.height, entry.original.width],
             output_shape: [entry.height, entry.width, channels], foreground_fraction: entry.foregroundFraction,
             luminance_stretch: entry.levels,
+            ...(entry.enhancement ? { neural_denoise: entry.enhancement } : {}),
             paths: items.map(({ path }) => path)
           });
           files.push(...items);
@@ -1528,10 +1634,11 @@
       if (!current()) return;
       if (!files.length) throw new Error(issues.at(-1) || "没有可下载的结果。");
       const written = new Set(produced.map((entry) => entry.source_index + ":" + entry.variant));
-      const table = imageMetricsTable({ entries: entries.filter((entry) => written.has((entry.index + 1) + ":" + entry.variantIndex)) });
+      const table = imageMetricsTable({ modelId: currentResult.modelId, entries: entries.filter((entry) => written.has((entry.index + 1) + ":" + entry.variantIndex)) });
       files.push({ path: "metrics.csv", blob: csvBlob(table) });
       files.push({ path: "manifest.json", blob: jsonBlob({
-        settings, tensor: { layout: "HWC", dtype: "float32 little-endian", alpha_background: "white" }, images: produced, errors: issues
+        settings, ...(currentResult.modelId ? { denoise_model: currentResult.modelId } : {}),
+        tensor: { layout: "HWC", dtype: "float32 little-endian", alpha_background: "white" }, images: produced, errors: issues
       }) });
       await downloadZip(name + "-图像处理.zip", files);
       return issues.length;
@@ -1571,13 +1678,13 @@
               ...(currentResult.removed.length ?
                 [{ path: "exclusions.csv", blob: csvBlob(textExclusionTable(currentResult)) }] : []),
               { path: "manifest.json", blob: jsonBlob({
-                settings: settings.redactContacts ? { ...settings, textColumn: maskContacts(settings.textColumn),
-                  customStopwords: maskContacts(settings.customStopwords), protectedKeywords: maskContacts(settings.protectedKeywords) } : settings,
+                settings: exportedSettings(settings),
                 records: currentResult.documents.length, model_inputs: currentResult.positions.length,
                 pad_id: 0, unknown_id: 1, removed: currentResult.removalCounts,
                 keywords: { ...keywordStats, unique_terms: terms.length, matched_stopword_types: excluded.length,
                   wordcloud_terms: currentResult.cloudTerms.length, model_stop_tokens: currentResult.modelStopTokens },
-                sentiment_labels: Object.fromEntries(countSentiment(currentResult.documents)),
+                sentiment_labels: Object.fromEntries(countSentiment(currentResult)),
+                ...(currentResult.modelId ? { sentiment_model: currentResult.modelId } : {}),
                 ...(settings.redactContacts ? { redactions: currentResult.redactions } : {}),
                 source_messages: settings.redactContacts && sourceMessages.length ?
                   ["启用掩码，已省略 " + sourceMessages.length + " 条来源读取提示的详情。"] : sourceMessages
@@ -1591,7 +1698,7 @@
         } else {
           const entry = currentResult.entries[selectedImage];
           const asset = loadedImages.find((item) => item.index === entry.index).asset;
-          const [item] = await imageFiles(asset, entry, currentResult.settings, action);
+          const [item] = await imageFiles(asset, entry, currentResult.settings, action, currentResult.model);
           if (current() && item) await download(item.blob, item.path.split("/").at(-1));
         }
         if (current()) status(issues ? "下载已生成，详情见包内 manifest.json，共 " + issues + " 条提示。" :
@@ -1622,6 +1729,7 @@
         return;
       }
       if (!dataset || running || exporting || !form.contains(target)) return;
+      if (target.name === (isText ? "sentimentEngine" : "denoise")) find("model-note").hidden = target.value !== "neural";
       if (isText && target.matches("[data-ti-stopfile]")) {
         const file = target.files[0];
         target.value = "";

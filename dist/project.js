@@ -224,19 +224,22 @@
           </div>
         </div>
         <p role="status" class="project-status" data-project-status></p>
+        <section class="run-history" data-project-history></section>
       </div>`;
     const find = (name) => host.querySelector("[data-project-" + name + "]");
     const open = find("open"), file = find("file"), save = find("export"), chart = find("chart");
     const run = find("replay"), status = find("status"), pending = host.querySelector(".project-pending");
     let imported = null;
     let busy = false;
+    const history = root.DataBeautyRunHistory?.mount(find("history"), { describe, digestTable, download });
+    find("history").addEventListener("change", refresh);
     function notice(message, error = false) {
       status.textContent = message;
       status.classList.toggle("is-error", error);
     }
     function refresh() {
       for (const button of [open, save, chart, run]) button.disabled = busy;
-      save.disabled ||= !journal.count();
+      save.disabled ||= !journal.count() && !history?.attachment();
       run.disabled ||= !imported?.steps.length;
     }
     async function action(work) {
@@ -252,7 +255,9 @@
       file.value = "";
       if (!chosen) return;
       action(async () => {
-        imported = read(JSON.parse(await chosen.text()));
+        const next = read(JSON.parse(await chosen.text()));
+        if (next.runs) history?.importAttachment(next.runs);
+        imported = next;
         find("summary").textContent = imported.sources.length + " 份源数据 · " + imported.steps.length + " 个步骤";
         find("sources").replaceChildren(...imported.sources.map(({ descriptor }) => {
           const item = host.ownerDocument.createElement("li");
@@ -260,12 +265,14 @@
           return item;
         }));
         pending.hidden = false;
-        notice("清单已载入。匹配源数据后可以重跑。");
+        notice(imported.steps.length ? "清单已载入。匹配源数据后可以重跑。" : "已载入项目的运行版本，可在下方比较。");
       });
     });
     save.addEventListener("click", () => action(async () => {
       notice("正在计算源文件指纹…");
       const manifest = await journal.build(getAssets());
+      const runs = history?.attachment();
+      if (runs) manifest.runs = runs;
       download(new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" }), "DataBeauty.databeauty.json");
       notice("已导出 " + manifest.steps.length + " 个步骤和源文件指纹。");
     }));
@@ -280,7 +287,7 @@
       notice("已重跑 " + imported.steps.length + " 个步骤，结果和报告证据已恢复。");
     }));
     refresh();
-    return { refresh };
+    return { refresh, offer: data => history?.offer(data) };
   }
 
   const api = { createJournal, digestTable, mount, read, replay };

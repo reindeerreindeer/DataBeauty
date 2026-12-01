@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地模型与训练数据 · DataBeauty</title>
+  <style>
+    :root { color-scheme: light; font: 100%/1.7 system-ui, sans-serif; color: #263e43; background: #f7f8f4; }
+    body { max-width: 47rem; margin: 0 auto; padding: 2.5rem clamp(1rem, 4vw, 3rem); }
+    h1, h2 { line-height: 1.3; } h2 { margin: 2rem 0 .5rem; } p { margin: .5rem 0; }
+    a { color: #245f67; text-underline-offset: .18em; } code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <a href="../index.html#workspace">返回数据工作台</a>
+  <h1>本地模型与训练数据</h1>
+  <p>选择模型并运行时，工作台从本站读取相应权重，在当前浏览器完成推理。直接打开本地站点文件也可使用。用户导入的文本和图像保留在设备上。</p>
+  <section>
+    <h2>中英文短评分类</h2>
+    <p><code>db-review-mlp-v1</code> 的权重文件为 101,583 字节。训练语料由项目自编的 340 个中文或英文短句与每种语言的 8 个上下文模板组合而成，共 2,720 条带标签样本，覆盖服务体验、产品评价和客观记录。</p>
+    <p>模型读取前 256 个中文字、英文词或数字组，提取一至三个相邻词元的片段。它合并训练得到的 3,138 个片段的 12 维嵌入，经过 tanh 隐层与三分类 softmax，在正向、中性、负向之间分配总和为 1 的分值。嵌入表采用有符号 8 位量化。</p>
+    <p>输入没有已知片段、已知词元覆盖率低于 25%、缺少训练中能区分类别的片段，或最高分低于 0.65 时，标签显示为“证据不足”。CSV 给出原因、各类分值、覆盖率及截断状态。分值未经真实评论校准。讽刺、长文、褒贬并存、方言和专业领域文本需要结合原文核对。</p>
+  </section>
+  <section>
+    <h2>图像降噪</h2>
+    <p><code>db-patch-denoise-v1</code> 的权重文件为 810 字节。训练程序合成斜坡、平滑区、边缘及交替纹理，并加入独立高斯噪声，标准差取 0 至 30 个 8 位灰度级。模型在 217,600 个合成 3 × 3 图块上学习从邻域恢复原中心像素。</p>
+    <p>每个 RGB 通道独立使用同一个七单元 ReLU 网络，对八个邻居与中心的差值预测修正量。浏览器用权重计算全部 511 种整数差值的输出，并在逐像素运行时复用。透明邻居按透明度降低贡献，输出保留输入的 alpha。</p>
+    <p>预览、PNG、NPY 和处理包均使用降噪后的像素。改变像素数和通道平均绝对改变量比较降噪输入与输出，单位为 0–255 的通道值。该模型针对轻至中度颗粒噪声训练，细纹理与小字边缘可能变软。请结合原图检查。训练与核验均使用合成数据，尚无真实拍摄图像的独立质量评测。</p>
+  </section>
+  <section>
+    <h2>复现与许可</h2>
+    <p>下载训练目录中的两个文件，保持目录结构，以 Python 运行 <code>python training/train.py</code>。训练脚本固定随机种子并使用单线程 CPU，此版本使用 PyTorch 2.14.0+cpu 与 NumPy 2.5.3。输出为训练目录上一级的两个权重文件。<a href="./training/reviews.json" download>训练短句和模板</a> · <a href="./training/train.py" download>训练脚本</a></p>
+    <p>两个模型的训练数据、权重、训练代码与浏览器推理程序均为本项目原创，按 MIT 许可提供。<a href="./LICENSE.txt">许可全文</a></p>
+  </section>
+</main>
+</body>
+</html>

@@ -19,7 +19,7 @@
     ["North Korea", ["朝鲜", "DPRK"]],
     ["Czech Republic", ["Czechia"]],
   ]);
-  const pointLimit = 5000;
+  const pointLimit = 50000;
   const playbackDurationMs = 12000;
   const provinceColors = ["#cfe3f6", "#b4d4f1", "#92bfea", "#75a8df", "#577fb5"];
   const numberFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
@@ -275,6 +275,25 @@
   function sample(values, maximum = pointLimit) {
     if (values.length <= maximum) return values;
     return Array.from({ length: maximum }, (_, index) => values[Math.round(index * (values.length - 1) / (maximum - 1))]);
+  }
+
+  function timelineEnvelope(data) {
+    if (data.length <= pointLimit) return data;
+    const width = Math.ceil((data.length - 2) / Math.floor((pointLimit - 2) / 3));
+    const result = [data[0]];
+    for (let i = 1; i < data.length - 1; i += width) {
+      let low = -1, high = -1, missing = -1;
+      for (let j = i; j < Math.min(data.length - 1, i + width); j++) {
+        const value = data[j][1];
+        if (value === null) { if (missing < 0) missing = j; continue; }
+        if (low < 0 || value < data[low][1]) low = j;
+        if (high < 0 || value >= data[high][1]) high = j;
+      }
+      const picked = [...new Set([low, high, missing])].filter(j => j >= 0).sort((a, b) => a - b);
+      for (const j of picked) result.push(data[j]);
+    }
+    result.push(data.at(-1));
+    return result;
   }
 
   function baseMap(map) {
@@ -605,7 +624,7 @@
       const [lo, hi] = measure.reduce(([a, b], value) => [Math.min(a, value), Math.max(b, value)], [Infinity, -Infinity]);
       const pad = (hi - lo) * .09 || Math.max(.5, Math.abs(hi) * .1);
       const min = data[0][0], max = data.at(-1)[0];
-      const plotted = sample(data);
+      const plotted = timelineEnvelope(data);
       const axis = {
         type: mode === "calendar" ? "time" : "value", name: mode === "calendar" ? "时间（UTC）" : "相对时间（秒）",
         min: min === max ? min - 1000 : min, max: min === max ? max + 1000 : max,
@@ -625,7 +644,8 @@
         grid: { left: 36, right: 26, top: 45, bottom: 47, containLabel: true },
         series: [{ id: "timeline", type: "line", name: columns[y], data: plotted.map((point) => point.slice(0, 2)), showSymbol: plotted.length < 28, connectNulls: false }] },
       playback: plotted, timeMode: mode, stats: data.length + " / " + rows.length + " 行含有效时间 · " + measure.length +
-        " 个数值 · 绘制 " + plotted.length + " 个时间点" + (plotted.length > 1 ? " · 1× 播放约 12 秒" : "") };
+        " 个数值 · 绘制 " + plotted.length + " 个时间点" + (plotted.length < data.length ? "（保留各段极值与缺口）" : "") +
+        (plotted.length > 1 ? " · 1× 播放约 12 秒" : "") };
     }
     if (type === "scatter" || type === "bubble") {
       const data = rows.flatMap(({ row, index }) => {
@@ -633,7 +653,7 @@
         return a === null || b === null || size === null || size < 0 ? [] : [[a, b, size, index]];
       });
       if (!data.length) throw new Error("找不到同时具备所选数值的行。气泡面积字段须非负。");
-      const current = sample(data), maximum = Math.max(...current.map((point) => point[2]), 1);
+      const current = sample(data), maximum = data.reduce((max, point) => Math.max(max, point[2]), 1);
       return { option: { xAxis: { type: "value", name: columns[x], scale: true }, yAxis: { type: "value", name: columns[y], scale: true },
         tooltip: { formatter: ({ value }) => "行 " + value[3] + "<br>" + html(columns[x]) + " " + format(value[0]) +
           "<br>" + html(columns[y]) + " " + format(value[1]) + (type === "bubble" ? "<br>" + html(columns[z]) + " " + format(value[2]) : "") },
@@ -798,6 +818,7 @@
     let roles = {}, dragging = null, numericAvailable = new Set(), sourceExamples = [];
     let legendDomain = null, legendSignature = null, provinceChart = null, selectedProvince = "";
     let currentPlayback = [], playbackMode = "relative", cursor = 0, progress = 0, timer = null;
+    let playbackPoints = [];
     type.append(new Option("自动推荐", "auto"));
     for (const [key, label] of Object.entries(charts)) type.append(new Option(label, key));
     const selected = () => Array.from(fields.querySelectorAll("input:checked"), (checkbox) => Number(checkbox.value));
@@ -1136,7 +1157,7 @@
       const label = timeLabel(point[0], playbackMode);
       find("[data-plot-clock]").textContent = label + " · 原表第 " + point[2] + " 行";
       position.setAttribute("aria-valuetext", label);
-      plot.setOption({ series: [{ id: "timeline", data: currentPlayback.slice(0, cursor + 1).map((item) => item.slice(0, 2)) }] }, { lazyUpdate: false });
+      plot.setOption({ series: [{ id: "timeline", data: playbackPoints.slice(0, cursor + 1) }] }, { lazyUpdate: false });
     }
 
     function seek(index) {
@@ -1162,7 +1183,7 @@
         const next = progress === 1 ? last : span > 0 ? timeIndexAt(currentPlayback, first + span * progress) : Math.floor(last * progress);
         if (cursor !== next) move(next);
         if (progress === 1) stop();
-      }, 45);
+      }, currentPlayback.length > 8000 ? 120 : 45);
     });
     position.addEventListener("input", () => {
       if (!currentPlayback.length) return;
@@ -1175,6 +1196,7 @@
       stop();
       playback.hidden = true;
       currentPlayback = [];
+      playbackPoints = [];
       png.disabled = true;
       const current = ++renderSerial;
       const selection = selected();
@@ -1255,6 +1277,7 @@
         }
         if (data.playback) {
           currentPlayback = data.playback;
+          playbackPoints = currentPlayback.map(item => item.slice(0, 2));
           playbackMode = data.timeMode;
           position.max = currentPlayback.length - 1;
           play.disabled = position.disabled = currentPlayback.length < 2;

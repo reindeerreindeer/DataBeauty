@@ -24,11 +24,12 @@
 
   function buildDatasets(assets, family) {
     const single = (asset) => ({ id: asset.id, name: asset.name, family, assets: [asset], table: asset.table || null });
-    const tables = assets.filter((asset) => asset.type === "table");
-    if (family === "table" || family === "time") return tables.map(single);
+    if (family === "table" || family === "time") return assets.filter(asset => asset.type === "table" || asset.type === "indexed-table").map(single);
+    const ordinary = assets.filter(asset => asset.type !== "indexed-table");
+    const tables = ordinary.filter(asset => asset.type === "table");
     const datasets = [];
     const admitted = new Set();
-    for (const [id, items] of groupAssets(assets)) {
+    for (const [id, items] of groupAssets(ordinary)) {
       const picked = family === "multimodal" ? items : items.filter((asset) => asset.type === family);
       const distinct = new Set(picked.map((asset) => asset.type));
       if (!picked.length || (family === "multimodal" && distinct.size < 2)) continue;
@@ -42,7 +43,7 @@
       datasets.push(...tables.filter((asset) => !admitted.has(asset.id) &&
         (family !== "text" || !asset.corpus?.summaryOnly)).map(single));
     }
-    const media = assets.filter((asset) => asset.type !== "table");
+    const media = ordinary.filter((asset) => asset.type !== "table");
     if (family === "multimodal" && new Set(media.map((asset) => asset.type)).size > 1 &&
         new Set(media.map((asset) => asset.batchId || asset.id)).size > 1) {
       datasets.push({ id: "all-media", name: "工作区全部媒体 · " + media.length + " 个文件", family, assets: media, table: null });
@@ -51,12 +52,13 @@
   }
 
   function suggestFamily(assets) {
-    const unique = [...new Set(assets.map((asset) => asset.type))];
+    const unique = [...new Set(assets.filter(asset => asset.type !== "indexed-table").map(asset => asset.type))];
     if (unique.length > 1) return "multimodal";
+    if (assets.some(asset => asset.type === "indexed-table")) return "table";
     return keys.includes(unique[0]) ? unique[0] : "table";
   }
 
-  function mount(host, { download, downloadZip, saveTable, onDiagnostic, onRecord, openReport, openDashboard, loadExample }) {
+  function mount(host, { download, downloadZip, saveTable, onDiagnostic, onRecord, onRun, openReport, openDashboard, loadExample }) {
     host.innerHTML = '<div class="dataset-tabs" role="tablist" aria-label="数据类型"></div>';
     const tabs = host.firstElementChild;
     const views = new Map();
@@ -97,10 +99,22 @@
       const state = { tab, view, select: view.querySelector("select"), dataset: null, signature: null };
       const lab = view.querySelector("[data-dataset-lab]");
       state.lab = lab;
+      if (family === "table" || family === "time") {
+        state.indexedLab = document.createElement("div");
+        state.indexedLab.className = "dataset-lab";
+        state.indexedLab.dataset.indexedWorkbench = family;
+        state.indexedLab.hidden = true;
+        view.append(state.indexedLab);
+        state.indexedView = root.DataBeautyIndexedTableView.mount(state.indexedLab, {
+          family, download, saveTable: (name, table) => saveTable(name, table, state.dataset?.assets[0]?.id),
+          onRun: run => { if (state.dataset) onRun?.(state.dataset, run); }
+        });
+      }
       state.workbench = root[config.module]?.mount(lab, {
         family, download, downloadZip,
         saveTable: (name, table, project) => saveTable(name, table, state.dataset?.assets[0]?.id, project),
         onRecord: (step) => onRecord?.({ ...step, sourceId: state.dataset?.assets[0]?.id }),
+        onRun: run => { if (state.dataset) onRun?.(state.dataset, run); },
         onDiagnostic: (evidence) => {
           if (state.dataset) onDiagnostic(state.dataset, evidence);
         }
@@ -132,15 +146,19 @@
       state.select.value = selected?.id || "";
       state.select.disabled = !datasets.length;
       state.dataset = selected;
+      const indexed = selected?.assets[0]?.indexed;
       state.view.querySelector("[data-dataset-report]").disabled = !selected;
       const play = state.view.querySelector("[data-dataset-play]");
-      if (play) play.disabled = !selected;
+      if (play) play.hidden = Boolean(indexed);
+      if (play) play.disabled = !selected || Boolean(indexed);
       state.view.querySelector("[data-dataset-empty]").hidden = Boolean(selected);
-      state.lab.hidden = !selected;
+      state.lab.hidden = !selected || Boolean(indexed);
+      if (state.indexedLab) state.indexedLab.hidden = !indexed;
       const signature = selected ? selected.id + "|" + selected.assets.map((asset) => asset.id).join("|") : null;
       if (signature !== state.signature) {
         state.signature = signature;
-        state.workbench?.setDataset(selected);
+        state.workbench?.setDataset(indexed ? null : selected);
+        state.indexedView?.setDataset(indexed ? selected.assets[0] : null);
       }
     }
 
@@ -152,6 +170,11 @@
         state.tab.setAttribute("aria-selected", String(selected));
         state.tab.tabIndex = selected ? 0 : -1;
         state.view.hidden = !selected;
+        if (!selected && state.dataset?.assets[0]?.indexed) {
+          state.indexedView?.setDataset(null);
+          state.dataset = null;
+          state.signature = null;
+        }
       }
       display(family, preferred);
     }
