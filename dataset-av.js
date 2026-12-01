@@ -13,8 +13,8 @@
   const maxSeparationFrames = 2400;
   const maxMedianSpan = 31;
   const maxSlices = 40;
-  const maxScanFrames = 72;
-  const maxExportFrames = 24;
+  const frameBatch = 32;
+  const maxExportFrames = 240;
   const maxFramesPerShot = 4;
   const maxClipSeconds = 20;
   const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
@@ -534,31 +534,84 @@
     return video.currentTime;
   }
 
-  function sceneSampleTimes(start, end, interval) {
-    const step = Math.max(interval, (end - start) / maxScanFrames);
-    const times = frameTimes(start, end, 'interval', step, maxScanFrames);
-    if (times.length === 1 && end - start > 0.001) times.push(start + (end - start) / 2);
-    return times;
+  function scenePlan(start, end, interval) {
+    if (![start, end, interval].every(Number.isFinite) || end <= start || interval <= 0) throw new Error('扫描区间或间隔无效。');
+    const width = end - start;
+    const step = width <= interval && width > .001 ? width / 2 : interval;
+    const count = Math.max(1, Math.ceil(width / step - 1e-9));
+    if (!Number.isSafeInteger(count)) throw new Error('时间索引超过浏览器可表示的精度。');
+    return { start, step, count };
+  }
+
+  function metricBatch(images, times, previous) {
+    const values = new Float64Array(images.length * 3);
+    for (let i = 0; i < images.length; i++) {
+      const metrics = measureFrame(images[i], previous);
+      values.set([times[i], metrics.luminance, metrics.difference], i * 3);
+      previous = images[i];
+    }
+    return values;
+  }
+
+  function frameProcessor() {
+    let previous, worker, pending;
+    if (typeof root.Worker === 'function') {
+      const code = measureFrame.toString() + '\n' + metricBatch.toString() +
+        '\nlet previous; self.onmessage = ({data}) => { const v = metricBatch(data.images, data.times, previous); previous = data.images.at(-1); self.postMessage(v, [v.buffer]); };';
+      const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      try { worker = new Worker(url); } catch { /* Local-file environments can restrict workers. */ }
+      finally { URL.revokeObjectURL(url); }
+    }
+    return {
+      run(images, times) {
+        if (!worker) {
+          const block = metricBatch(images, times, previous); previous = images.at(-1); return block;
+        }
+        return new Promise((resolve, reject) => {
+          pending = reject;
+          worker.onmessage = event => { pending = null; resolve(event.data); };
+          worker.onerror = event => { pending = null; reject(new Error(event.message || '视频帧索引线程未完成。')); };
+          worker.postMessage({ images, times }, images.map(image => image.buffer));
+        });
+      },
+      close() { worker?.terminate(); pending?.(new DOMException('已取消', 'AbortError')); pending = null; }
+    };
   }
 
   async function scanScenes(video, settings, signal, progress) {
     const { start, end, scanStep, threshold, minGap } = settings;
-    const positions = sceneSampleTimes(start, end, scanStep);
+    const plan = scenePlan(start, end, scanStep);
     const scale = Math.min(1, 64 / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
     const { context } = makeCanvas(width, height, { willReadFrequently: true, alpha: false });
-    const frames = [];
-    let previous;
-    for (let i = 0; i < positions.length; i++) {
-      const time = await seekVideo(video, positions[i], signal);
-      context.drawImage(video, 0, 0, context.canvas.width, context.canvas.height);
-      const pixels = context.getImageData(0, 0, context.canvas.width, context.canvas.height).data;
-      frames.push({ time, ...measureFrame(pixels, previous) });
-      previous = pixels;
-      if (i % 4 === 0) progress('扫描画面 ' + (i + 1) + ' / ' + positions.length + '…');
+    const processor = frameProcessor(), blocks = [], cuts = [];
+    signal.addEventListener('abort', processor.close, { once: true });
+    try {
+      for (let offset = 0; offset < plan.count; offset += frameBatch) {
+        const times = [], images = [];
+        for (let j = offset; j < Math.min(plan.count, offset + frameBatch); j++) {
+          times.push(await seekVideo(video, start + j * plan.step, signal));
+          context.drawImage(video, 0, 0, width, height);
+          images.push(context.getImageData(0, 0, width, height).data);
+          if (j % 8 === 0) progress('分块扫描 ' + (j + 1) + ' / ' + plan.count + ' 个采样时刻…');
+        }
+        signal.throwIfAborted();
+        const block = await processor.run(images, times);
+        blocks.push(block);
+        for (let i = 0; i < times.length; i++) {
+          if (offset + i && block[i * 3 + 2] >= threshold && (!cuts.length || times[i] - cuts.at(-1) >= minGap - 1e-9)) cuts.push(times[i]);
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', processor.close);
+      processor.close();
     }
-    return { frames, cuts: selectCuts(frames, threshold, minGap), step: positions.length > 1 ? positions[1] - positions[0] : null };
+    const at = index => {
+      const block = blocks[Math.floor(index / frameBatch)], j = index % frameBatch * 3;
+      return { time: block[j], luminance: block[j + 1], difference: block[j + 2] };
+    };
+    return { count: plan.count, at, cuts, step: plan.step };
   }
 
   function drawReframed(context, video, settings, geometry) {
@@ -991,20 +1044,39 @@
   }
 
   function sceneResult(scan, settings) {
-    const { frames, cuts, step } = scan;
+    const { count, at, cuts, step } = scan;
+    const cutSet = new Set(cuts);
     const headers = ['源定位（s）', '对齐时间（s）', '平均亮度', '相邻帧 RGB 差异', '估计切点'];
-    const rows = frames.map((frame) => [
-      round(frame.time), round(frame.time + settings.offset), round(frame.luminance, 4), round(frame.difference, 4), cuts.includes(frame.time) ? '切点' : '',
-    ]);
+    const page = (start, size) => Array.from({ length: Math.max(0, Math.min(size, count - start)) }, (_, i) => {
+      const frame = at(start + i);
+      return [round(frame.time), round(frame.time + settings.offset), round(frame.luminance, 4), round(frame.difference, 4), cutSet.has(frame.time) ? '切点' : ''];
+    });
+    function csv() {
+      const parts = ['\ufeff', headers.join(',')];
+      for (let i = 0; i < count; i += 2048) parts.push('\r\n', page(i, 2048).map(row => row.join(',')).join('\r\n'));
+      return new Blob(parts, { type: 'text/csv;charset=utf-8' });
+    }
+    const rows = page(0, 50);
+    const frames = [];
+    const block = Math.max(1, Math.ceil(count / 256));
+    for (let i = 0; i < count; i += block) {
+      let peak = at(i);
+      for (let j = i + 1; j < Math.min(count, i + block); j++) {
+        const frame = at(j);
+        if (frame.difference > peak.difference) peak = frame;
+      }
+      frames.push(peak);
+    }
     const labels = frames.map((frame) => secLabel(frame.time + settings.offset));
     return {
       title: '场景切点检测',
       findings: [
-        '比较 ' + frames.length + ' 个采样帧' + (step ? '，采样间隔约 ' + secLabel(step) : '') + '，检出 ' + cuts.length + ' 个估计切点。',
+        '比较 ' + count + ' 个采样时刻，间隔 ' + secLabel(step) + '，检出 ' + cuts.length + ' 个估计切点。逐时刻指标可按序号查阅并导出。',
         '时间轴偏移 ' + secLabel(settings.offset) + '，图表横轴采用对齐时间。',
+        ...(block > 1 ? ['图中每 ' + block + ' 个时刻保留 RGB 差异最大的观测，两幅图使用相同的位置。'] : []),
       ],
       suggestions: ['相邻采样帧差异也会随运动和闪光上升。可缩短采样间隔并预览候选切点。'],
-      columns: headers, rows,
+      columns: headers, rows, index: { count, page, csv },
       timeline: { times: cuts, start: settings.start, end: settings.end, offset: settings.offset },
       plots: [
         { type: 'line', title: '相邻帧 RGB 差异与切点阈值', labels, values: frames.map((frame) => frame.difference), min: 0, max: 1, overlay: settings.threshold },
@@ -1040,12 +1112,12 @@
       suggestions: ['运动和闪光可能触发估计切点，采样间的短镜头可能漏检。源定位记录浏览器的跳转位置，极短镜头可能得到相同画面。'],
       columns, rows, plots: scene.plots, timeline: scene.timeline,
       files, archive: stem(asset) + '_镜头取帧.zip',
-      extras: [manifest(columns, rows), manifest(scene.columns, scene.rows, 'scene-scan.csv'), jsonManifest({
+      extras: [manifest(columns, rows), { path: 'scene-scan.csv', blob: scene.index.csv() }, jsonManifest({
         type: 'shot-frame-preprocessing', version: 1, ...meta, sourceRangeSeconds: [settings.start, settings.end],
         sourceDimensionsPx: [video.videoWidth, video.videoHeight],
         stages: [
           { method: 'sampled-rgb-change', requestedIntervalSeconds: settings.scanStep, effectiveIntervalSeconds: scan.step,
-            sampledFrames: scan.frames.length, maxSampledFrames: maxScanFrames, threshold: settings.threshold, minimumCutGapSeconds: settings.minGap },
+            sampledFrames: scan.count, processingBatchSize: frameBatch, threshold: settings.threshold, minimumCutGapSeconds: settings.minGap },
           { method: 'even-bin-midpoints-per-estimated-shot', framesPerShot: settings.frameValue, maxOutputFrames: maxExportFrames },
           { method: 'crop-fit-flip-png', roiPercent: settings.roi, destinationPixels: geometry.destination },
         ],
@@ -1314,7 +1386,7 @@
       '<p class="db-av-note">输出 0.15–' + maxClipSeconds + ' 秒，编码期间请保持页面在前台。</p></div>';
   }
 
-  function mount(host, { family, download, downloadZip, saveTable, onDiagnostic } = {}) {
+  function mount(host, { family, download, downloadZip, saveTable, onDiagnostic, onRun } = {}) {
     if (!host || !['audio', 'video'].includes(family)) throw new TypeError('音视频工作台的容器或数据类型无效。');
     const isAudio = family === 'audio';
     const label = isAudio ? '音频' : '视频';
@@ -1517,7 +1589,7 @@
         player.addEventListener('timeupdate', setPlaybackNote);
         setPlaybackNote();
       }
-      status(isAudio ? '单次最多处理 ' + maxAudioSeconds + ' 秒。' : '单次最多扫描 ' + maxScanFrames + ' 帧，导出 ' + maxExportFrames + ' 张 PNG。');
+      status(isAudio ? '单次最多处理 ' + maxAudioSeconds + ' 秒。' : '按所选间隔分块扫描整个区间，支持按采样序号查看。单个 ZIP 最多导出 ' + maxExportFrames + ' 张 PNG。');
       overview();
       updateOptions();
       diagnostic();
@@ -1625,16 +1697,20 @@
       const panel = $('result');
       const { title, findings, suggestions = [], files = [], archive, plots = [], rows, columns, timeline } = report;
       panel.innerHTML = '<header><h3>' + escape(title) + '</h3><div class="db-av-actions">' +
-        (rows?.length ? '<button type="button" class="button secondary small" data-av-save-result>保存结果表</button>' : '') +
+        (rows?.length && (!report.index || report.index.count === rows.length) ? '<button type="button" class="button secondary small" data-av-save-result>保存结果表</button>' : '') +
+        (report.index ? '<button type="button" class="button secondary small" data-av-index-csv>下载全量采样索引 CSV</button>' : '') +
         (archive ? '<button type="button" class="button primary small" data-av-archive>下载含清单的 ZIP</button>' : '') +
         '</div></header><div class="db-av-body"><ul class="db-av-findings">' +
         [...findings, ...suggestions].map((message) => '<li>' + escape(message) + '</li>').join('') + '</ul>' +
         (plots.length ? '<div class="db-av-plots" data-av-result-plots></div>' : '') +
         (timeline?.times.length ? '<div class="db-av-actions db-av-cuts" aria-label="跳转到估计切点">' +
-          timeline.times.map((time) => '<button type="button" class="button ghost small" data-av-jump="' + time +
+          timeline.times.slice(0, 30).map((time) => '<button type="button" class="button ghost small" data-av-jump="' + time +
             '" title="在播放器定位源时间 ' + secLabel(time) + '">' + secLabel(time + timeline.offset) + '</button>').join('') + '</div>' : '') +
         (files.length ? '<div class="db-av-outputs" data-av-outputs></div>' : '') +
-        (rows?.length ? tableMarkup(columns, rows) : '') + '</div>';
+        (report.index ? '<div class="actions"><label class="field">起始采样序号<input data-av-index-start type="number" min="1" step="1" max="' +
+          report.index.count + '" value="1"></label><button type="button" class="button ghost small" data-av-index-page>查看索引</button></div>' +
+          '<p data-av-index-range>第 1–' + rows.length + ' 项，共 ' + report.index.count + ' 项</p>' : '') +
+        (rows?.length ? '<div data-av-rows>' + tableMarkup(columns, rows) + '</div>' : '') + '</div>';
       panel.hidden = false;
       if (plots.length) setPlots($('result-plots'), plots);
       for (const [i, file] of files.slice(0, 4).entries()) {
@@ -1704,6 +1780,10 @@
         signal.throwIfAborted();
         renderResult(report);
         diagnostic(report);
+        onRun?.({ title: report.title, sourceId: current.id, settings: { action, ...settings }, metrics: {
+          处理秒数: settings.end - settings.start, 结果行数: report.index?.count ?? report.rows?.length ?? 0, 输出文件数: report.files?.length || 0,
+          ...(report.timeline ? { 检出切点: report.timeline.times.length } : {})
+        } });
         status('处理完成。');
       } catch (error) {
         if (!signal.aborted) status(error.message || '处理失败。', true);
@@ -1755,6 +1835,14 @@
           await save(dataset.name + ' · ' + label + '概览', columns, rows);
         }
         if (button.hasAttribute('data-av-save-result') && result) await save(asset.name + ' · ' + result.title, result.columns, result.rows);
+        if (button.hasAttribute('data-av-index-csv') && result?.index) download(result.index.csv(), stem(asset) + '_采样索引.csv');
+        if (button.hasAttribute('data-av-index-page') && result?.index) {
+          const start = host.querySelector('[data-av-index-start]').valueAsNumber;
+          if (!Number.isInteger(start) || start < 1 || start > result.index.count) throw new RangeError('请输入有效的采样序号。');
+          const rows = result.index.page(start - 1, 50);
+          host.querySelector('[data-av-rows]').innerHTML = tableMarkup(result.columns, rows);
+          host.querySelector('[data-av-index-range]').textContent = '第 ' + start + '–' + (start + rows.length - 1) + ' 项，共 ' + result.index.count + ' 项';
+        }
         if (button.hasAttribute('data-av-archive') && result?.archive) {
           await downloadZip(result.archive, [...result.files, ...(result.extras || [])].map(({ path, blob }) => ({ path, blob })));
         }
@@ -1791,7 +1879,7 @@
 
   if (commonJS) module.exports = {
     mount, resample, wav, normalization, findActivity, fixedSlices, reduceNoise, splitFrequency, splitHarmonicPercussive,
-    audioFeatures, audioPipeline, measureFrame, selectCuts, frameTimes, shotFramePlan, reframeGeometry,
+    audioFeatures, audioPipeline, measureFrame, selectCuts, frameTimes, shotFramePlan, reframeGeometry, scenePlan, metricBatch, sceneResult,
   };
   else if (audioWorker) root.onmessage = async ({ data: { asset, selection, settings } }) => {
     try {

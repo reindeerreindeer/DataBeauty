@@ -1,0 +1,54 @@
+.parameter-tools {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 6px 0 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 7px);
+  background: var(--fog, #eff4f4);
+  color: var(--ink);
+}
+.parameter-search, .parameter-preset-row, .parameter-menus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  min-width: 0;
+}
+.parameter-search > label, .parameter-preset-row > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: .84rem;
+  font-weight: 620;
+}
+.parameter-tools :is(input[type=search], input[type=text], select) {
+  width: min(13rem, 100%);
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--sheet, white);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+.parameter-search [aria-pressed=true] { background: var(--lagoon, #cae1d9); border-color: var(--ink); }
+.parameter-search .muted, .parameter-tools [data-param-status] { font-size: .8rem; }
+.parameter-tools [data-param-status] { color: var(--muted); margin: 0; }
+.parameter-tools [data-param-status]:empty { display: none; }
+.parameter-menus { align-items: start; }
+.parameter-menus > details { min-width: 0; max-width: 100%; }
+.parameter-menus > details[open] { flex: 1 1 100%; }
+.parameter-menus > details > summary { width: fit-content; cursor: pointer; font-size: .83rem; font-weight: 620; }
+.parameter-menus [data-param-favorites] { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0 1px; }
+.parameter-menus [data-param-favorites] label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: .82rem; }
+.parameter-menus [data-param-favorites] input { margin: 0; }
+.parameter-preset-row { margin-top: 7px; }
+.parameter-filtered-out, .parameter-empty-group { display: none !important; }
+@media (max-width: 520px) {
+  .parameter-search > label, .parameter-preset-row > label { width: 100%; }
+  .parameter-search > label > input, .parameter-preset-row > label > :is(input, select) { flex: 1; }
+}

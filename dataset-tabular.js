@@ -2236,7 +2236,7 @@
         const previous = sourceChoice?.value === "previous" ? result : null;
         const history = previous?.history || [];
         const stepId = onRecord?.({ kind: isTime ? "time" : "table", title: next.evidence.title, previous: previous?.stepId,
-          settings: next.config, outputTable: next.table });
+          settings: next.config, outputTable: next.table, inputTable: previous ? input : null });
         const step = { settings: next.config, title: next.evidence.title, columns: input.columns, rows: input.rows.length,
           outputRows: next.table.rows.length, outputColumns: next.table.columns.length };
         if (!isTime) step.summary = configurationSummary(input, next.config);

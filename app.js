@@ -5,6 +5,7 @@
   const Media = globalThis.DataBeautyMedia;
   const Charts = globalThis.DataBeautyCharts;
   const DatasetInput = globalThis.DataBeautyDatasetInput;
+  const IndexedTable = globalThis.DataBeautyIndexedTable;
   const JsonlStream = globalThis.DataBeautyJsonlStream;
   const CorpusQuality = globalThis.DataBeautyCorpusQuality;
   const CorpusWorkbench = globalThis.DataBeautyCorpusWorkbench;
@@ -12,8 +13,8 @@
   let projectPanel, modelAudit;
   const corpusTableLimit = 32 * 1024 * 1024;
   const $ = (id) => document.getElementById(id);
-  const typeNames = { table: "表格", audio: "音频", video: "视频", text: "文本", image: "图像" };
-  const typeMarks = { table: "▦", audio: "∿", video: "▸", text: "≡", image: "▧" };
+  const typeNames = { table: "表格", "indexed-table": "索引大表", audio: "音频", video: "视频", text: "文本", image: "图像" };
+  const typeMarks = { table: "▦", "indexed-table": "▦", audio: "∿", video: "▸", text: "≡", image: "▧" };
   const typeColors = { series: "#233d68", audio: "#246691", video: "#245377", text: "#2c43a8" };
   const state = {
     assets: [],
@@ -128,10 +129,32 @@
     return addAsset({ ...base, name, table, corpus: { info, profile, repairs, summaryOnly } });
   }
 
+  async function readIndexed(file, base) {
+    const controller = new AbortController();
+    const buttons = ["import-status", "asset-import-status"].map(id => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "button secondary small";
+      button.dataset.indexedCancelImport = "";
+      button.textContent = "取消建立索引";
+      button.addEventListener("click", () => controller.abort(), { once: true });
+      $(id).after(button);
+      return button;
+    });
+    try {
+      const indexed = await IndexedTable.open(file, { signal: controller.signal, onProgress({ bytes, totalBytes, rows }) {
+        notice("import-status", file.name + " · 正在建立行索引 " + Math.floor(100 * bytes / totalBytes) + "% · 已读 " +
+          integer.format(rows) + " 条");
+      } });
+      return addAsset({ ...base, type: "indexed-table", indexed });
+    } finally { for (const button of buttons) button.remove(); }
+  }
+
   async function readAsset(file, type, demoKey = "", source = {}) {
     const base = { name: file.name, size: file.size, type, demoKey, file, sourcePath: file.name, ...source };
     if (type === "table") {
-      if (JsonlStream.isXz(file.name) || (JsonlStream.isJsonl(file.name) && file.size > corpusTableLimit)) return readCorpus(file, base);
+      if (JsonlStream.isXz(file.name)) return readCorpus(file, base);
+      if (IndexedTable.shouldIndex(file)) return readIndexed(file, base);
       const delimiter = /\.tsv$/i.test(file.name) ? "\t" : undefined;
       const text = await DatasetInput.readText(file);
       const lineRecords = /\.(?:jsonl|ndjson)$/i.test(file.name) || file.type === "application/x-ndjson";
@@ -211,7 +234,7 @@
       } else corpus.hide();
     }
     const detail = problems.slice(0, 5).join("；");
-    const scannedRows = added.reduce((sum, asset) => sum + (asset.corpus?.profile.rows || 0), 0);
+    const scannedRows = added.reduce((sum, asset) => sum + (asset.indexed?.summary.rowCount ?? asset.corpus?.profile.rows ?? 0), 0);
     const summary = (added.length ? "已导入 " + added.length + " 项数据。" : "") +
       (scannedRows ? "流式扫描 " + integer.format(scannedRows) + " 条记录。" : "") +
       (problems.length ? "有 " + problems.length + " 项未导入。 " + detail : "");
@@ -362,8 +385,9 @@
 
   function assetRow(asset) {
     const label = asset.corpus ? asset.file.name : asset.name;
+    const rows = asset.indexed?.summary.rowCount ?? asset.corpus?.profile.rows;
     const details = [asset.corpus ? "语料" : typeNames[asset.type], readableSize(asset.size),
-      asset.corpus ? integer.format(asset.corpus.profile.rows) + " 条" : ""].filter(Boolean).join(" · ");
+      rows != null ? integer.format(rows) + " 条" : ""].filter(Boolean).join(" · ");
     const relativePath = asset.sourcePath && asset.sourcePath !== label ? asset.sourcePath : "";
     return '<div class="asset-item">' +
       '<button type="button" class="asset-select" data-view-asset="' + asset.id + '" title="' + html(relativePath || label) +
@@ -387,6 +411,11 @@
     markAsset(id);
     if (asset.corpus) corpus.select(asset.id);
     else corpus.hide();
+    if (asset.type === "indexed-table") {
+      studio.selectFamily("table", id);
+      $("workspace").scrollIntoView({ block: "start", behavior: "smooth" });
+      return;
+    }
     studio.selectFamily(asset.type, asset.id);
     if (asset.type === "table") {
       setTable(id);
@@ -402,6 +431,7 @@
   function removeAsset(id) {
     const asset = assetById(id);
     if (!asset) return;
+    asset.indexed?.close();
     state.assets = state.assets.filter((item) => item.id !== id);
     projectJournal.removeSource(id);
     if (state.activeAsset === id) state.activeAsset = state.assets[0]?.id || "";
@@ -1099,6 +1129,11 @@
 
   function recordStep(step) {
     const id = projectJournal.record(step);
+    const asset = assetById(step.sourceId);
+    if (id && asset) {
+      projectPanel?.offer({ assets: [asset], title: step.title, kind: step.kind, settings: step.settings,
+        metrics: { ...step.summary, ...step.metrics }, table: step.outputTable, inputTable: step.inputTable });
+    }
     projectPanel?.refresh();
     return id;
   }
@@ -1294,6 +1329,11 @@
     saveTable: saveDatasetTable,
     onDiagnostic: (dataset, evidence) => reportTool?.addEvidence(dataset, evidence),
     onRecord: recordStep,
+    onRun: (dataset, run) => {
+      const assets = run.sourceId ? dataset.assets.filter(asset => asset.id === run.sourceId) : dataset.assets;
+      for (const asset of assets) if (asset.indexed) reportTool?.sourceChanged?.(asset.id);
+      projectPanel?.offer({ ...run, kind: dataset.family, assets });
+    },
     openReport,
     openDashboard: (id) => {
       explorer.openSource(id, "time");

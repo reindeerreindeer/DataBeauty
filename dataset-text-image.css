@@ -159,6 +159,8 @@
 .ti-sentiment-details .ti-note:first-child { margin-top: 0; }
 .ti-sentiment-details .field { margin-top: 9px; max-width: 19rem; }
 .ti-sentiment-preview { margin-top: 10px; }
+.ti-model-note { margin: 8px 0; padding-inline-start: 9px; border-inline-start: 2px solid var(--accent); }
+.ti-model-note a { margin-inline-start: .35em; color: var(--ink); text-underline-offset: .17em; }
 
 .ti-gallery { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
 .ti-gallery figure { min-width: 0; margin: 0; }

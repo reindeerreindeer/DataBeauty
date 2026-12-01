@@ -4,7 +4,7 @@
   const commonJS = typeof module === "object" && module.exports;
   const Core = commonJS ? require("./core.js") : global.DataBeautyCore;
   const diagnostics = () => commonJS ? require("./diagnostics.js") : global.DataBeautyDiagnostics;
-  const assetTypes = { table: "表格", text: "文本／字幕", audio: "音频", video: "视频", image: "图像" };
+  const assetTypes = { table: "表格", "indexed-table": "索引大表", text: "文本／字幕", audio: "音频", video: "视频", image: "图像" };
   const fieldTypes = { number: "数值", time: "日期时间", text: "文本" };
   const methodNames = { baseline: "主模态基线", completion: "跨模态补全与融合", distilled: "教师蒸馏学生", teacher: "完整模态教师" };
   const integer = new Intl.NumberFormat("zh-CN");
@@ -273,65 +273,111 @@
     return stepId != null && stepId !== "" ? { stepId, paragraphs: ["步骤编号 " + stepId] } : {};
   }
 
+  const partNames = { paragraphs: "范围与方法说明", findings: "诊断发现", tables: "指标与明细表", charts: "证据图表", suggestions: "处理建议" };
+
+  function availableParts(data) {
+    return Object.keys(partNames).filter(key => key === "charts"
+      ? (data.plots ?? data.charts)?.length : data[key]?.length);
+  }
+
+  function reportChapters(sources, options = {}) {
+    if (!sources.length) return [];
+    const chapters = [];
+    const add = (kind, id, heading, parts, data) => chapters.push({ key: JSON.stringify([kind, id]), kind, heading, parts, data });
+    add("scope", "", "诊断范围", ["paragraphs", "tables"]);
+    const batches = new Map();
+    for (const asset of sources) {
+      if (!asset.batchId || asset.type === "indexed-table") continue;
+      if (!batches.has(asset.batchId)) batches.set(asset.batchId, []);
+      batches.get(asset.batchId).push(asset);
+    }
+    for (const [id, members] of batches) if (members.length > 1 && diagnostics()) {
+      add("batch", id, (members[0].batchName ?? "数据集") + " · 批次诊断", ["paragraphs", "tables", "charts"], members);
+    }
+    for (const asset of sources) {
+      const parts = asset.type === "indexed-table" ? ["findings", "tables"] : Object.keys(partNames);
+      add("source", asset.id, asset.name, parts, asset);
+      if (asset.corpus && global.DataBeautyCorpusWorkbench) {
+        add("corpus", asset.id, (asset.file?.name ?? asset.name) + " · 语料全量诊断", ["findings", "tables", "charts", "suggestions"], asset);
+      }
+    }
+    for (const item of options.evidence ?? []) {
+      if (!item?.title) continue;
+      const parts = availableParts(item);
+      const step = item.stepId != null && item.stepId !== "";
+      if (!parts.length && step) parts.push("paragraphs");
+      add("evidence", item.reportKey ?? [item.stepId ?? "", item.title], item.title, parts, item);
+    }
+    if (options.alignment !== undefined) add("alignment", "", "多模态时间轴", ["paragraphs", "tables"]);
+    if (options.experiment !== undefined) add("experiment", "", "缺失模态分类实验", ["paragraphs", "tables"]);
+    return chapters;
+  }
+
+  async function sourceSection(asset, sourcesById, options) {
+    if (asset.type === "indexed-table") {
+      const indexed = commonJS ? require("./indexed-table.js") : global.DataBeautyIndexedTable;
+      return indexed.evidence(asset);
+    }
+    const info = asset.info ?? {};
+    let details;
+    switch (asset.type) {
+      case "table": details = tableSection(asset, sourcesById); break;
+      case "text": details = textSection(info); break;
+      case "audio": details = audioSection(info); break;
+      case "image": details = imageSection(info); break;
+      case "video": details = await videoSection(asset, options.scanVideo); break;
+    }
+    const { rawScan, ...original } = details;
+    const analyzed = diagnostics()?.diagnoseAsset(asset, rawScan, options.groupings?.get?.(asset.id) ?? options.grouping);
+    return {
+      ...original,
+      paragraphs: [...original.paragraphs, ...(analyzed?.paragraphs ?? [])],
+      findings: analyzed?.findings ?? [], suggestions: analyzed?.suggestions ?? [],
+      tables: [...original.tables, ...(analyzed?.tables ?? [])], plots: analyzed?.plots ?? [],
+    };
+  }
+
   async function buildReport(sources, options = {}) {
-    const {
-      allSources = sources, alignment, experiment, scanVideo, cancelled, evidence = [], grouping, groupings,
-      generatedAt = new Date().toISOString(),
-    } = options;
     const selected = sources.filter(asset => Object.hasOwn(assetTypes, asset.type));
     if (!selected.length) throw new Error("请选择至少一个数据文件。");
-    const sourcesById = new Map(allSources.map(asset => [asset.id, asset]));
-    const sections = [{
-      heading: "诊断范围",
-      paragraphs: ["本次诊断覆盖 " + count(selected.length) + " 份数据文件。"],
-      tables: [{
-        caption: "所选数据",
-        headers: ["数据来源", "类型", "大小（字节）", "来源说明"],
-        rows: selected.map(asset => [
-          asset.name, assetTypes[asset.type], count(asset.size),
-          asset.demoKey ? "内置示例" : asset.derivedFrom ? "清洗结果" : "导入文件",
-        ]),
-      }],
-    }];
-    const engine = diagnostics();
-    const plots = (items) => items.map((item) => engine?.chartImage(item)).filter(Boolean);
-    if (engine) for (const { plots: items, ...section } of engine.grouped(selected)) {
-      sections.push({ ...section, charts: plots(items) });
-    }
-    for (const asset of selected) {
-      if (cancelled?.()) return null;
-      const info = asset.info ?? {};
-      let details;
-      switch (asset.type) {
-        case "table": details = tableSection(asset, sourcesById); break;
-        case "text": details = textSection(info); break;
-        case "audio": details = audioSection(info); break;
-        case "image": details = imageSection(info); break;
-        case "video": details = await videoSection(asset, scanVideo); break;
+    const sourcesById = new Map((options.allSources ?? sources).map(asset => [asset.id, asset]));
+    const sections = [];
+    for (const chapter of reportChapters(selected, options)) {
+      if (options.cancelled?.()) return null;
+      const parts = options.chapterSelection?.get(chapter.key) ?? (options.chapterSelection ? [] : chapter.parts);
+      if (!parts.length) continue;
+      let data;
+      switch (chapter.kind) {
+        case "scope":
+          data = { paragraphs: ["本次诊断覆盖 " + count(selected.length) + " 份数据文件。"], tables: [{
+            caption: "所选数据", headers: ["数据来源", "类型", "大小（字节）", "来源说明"],
+            rows: selected.map(asset => [asset.name, assetTypes[asset.type], count(asset.size),
+              asset.demoKey ? "内置示例" : asset.derivedFrom ? "清洗结果" : "导入文件"]),
+          }] };
+          break;
+        case "batch": data = diagnostics().grouped(chapter.data)[0]; break;
+        case "source": data = await sourceSection(chapter.data, sourcesById, options); break;
+        case "corpus": data = global.DataBeautyCorpusWorkbench.evidence(chapter.data); break;
+        case "evidence": data = { ...chapter.data, ...stepReference(chapter.data.stepId) }; break;
+        case "alignment": data = alignmentSection(options.alignment); break;
+        case "experiment": data = experimentSection(options.experiment); break;
       }
-      const { rawScan, ...original } = details;
-      const configuredGrouping = groupings?.get?.(asset.id) ?? grouping;
-      const analyzed = engine?.diagnoseAsset(asset, rawScan, configuredGrouping);
-      sections.push({ heading: asset.name, ...original,
-        paragraphs: [...original.paragraphs, ...(analyzed?.paragraphs || [])],
-        findings: analyzed?.findings || [], suggestions: analyzed?.suggestions || [],
-        tables: [...original.tables, ...(analyzed?.tables || [])],
-        charts: plots(analyzed?.plots || [])
-      });
-      if (asset.corpus && global.DataBeautyCorpusWorkbench) {
-        const corpus = global.DataBeautyCorpusWorkbench.evidence(asset);
-        sections.push({ heading: corpus.title, findings: corpus.findings, suggestions: corpus.suggestions,
-          tables: corpus.tables, charts: plots(corpus.plots) });
+      const available = availableParts(data);
+      const selectable = chapter.parts.filter(key => available.includes(key));
+      options.onAvailableParts?.(chapter.key, selectable);
+      const section = { heading: chapter.heading };
+      // Keep the step reference attached when a user includes just a table or a figure from a processing step.
+      if (data.stepId != null) Object.assign(section, stepReference(data.stepId));
+      let hasContent = false;
+      for (const key of parts) {
+        if (!available.includes(key)) continue;
+        const values = key === "charts" ? (data.plots ?? []).map(plot => diagnostics()?.chartImage(plot)).filter(Boolean) : data[key];
+        if (values?.length) { section[key] = values; hasContent = true; }
       }
+      if (hasContent) sections.push(section);
     }
-    for (const item of evidence) {
-      if (!item?.title) continue;
-      const step = stepReference(item.stepId);
-      sections.push({ heading: item.title, ...step, findings: item.findings || [], suggestions: item.suggestions || [],
-        tables: item.tables || [], charts: plots(item.plots || []) });
-    }
-    if (alignment !== undefined) sections.push(alignmentSection(alignment));
-    if (experiment !== undefined) sections.push(experimentSection(experiment));
+    if (!sections.length) throw new Error("所选小节没有可用内容，请调整章节或诊断范围。");
+    const generatedAt = options.generatedAt ?? new Date().toISOString();
     return { title: "DataBeauty 数据诊断报告", generatedAt, sections };
   }
 
@@ -434,6 +480,9 @@ ${reportMarkup(report, 1)}
     const scans = new WeakMap();
     const submitted = new Map();
     const groupings = new Map();
+    const omittedParts = new Map();
+    const measuredParts = new Map();
+    let chapters = [];
 
     host.classList.add("report-tools");
     host.innerHTML = `
@@ -455,6 +504,15 @@ ${reportMarkup(report, 1)}
           <label><input type="checkbox" id="report-include-processing" checked>加入报告的处理证据</label>
           <p class="muted" data-report-evidence></p>
         </fieldset>
+        <fieldset class="report-outline">
+          <legend>报告章节与小节</legend>
+          <div class="report-selection">
+            <button type="button" class="button secondary small" data-report-chapters-all>全选章节</button>
+            <button type="button" class="button ghost small" data-report-chapters-clear>清空章节</button>
+            <span class="muted" data-report-chapter-count aria-live="polite"></span>
+          </div>
+          <div class="report-chapter-list" data-report-chapter-list></div>
+        </fieldset>
         <div class="actions report-actions">
           <button type="button" class="button primary" id="report-generate" disabled>生成诊断报告</button>
           <button type="button" class="button secondary" id="report-download-word" disabled>下载 Word</button>
@@ -470,6 +528,9 @@ ${reportMarkup(report, 1)}
     const alignment = get("#report-include-alignment");
     const experiment = get("#report-include-experiment");
     const processing = get("#report-include-processing");
+    const chapterList = get("[data-report-chapter-list]");
+    const chaptersAll = get("[data-report-chapters-all]");
+    const chaptersClear = get("[data-report-chapters-clear]");
     const generate = get("#report-generate");
     const word = get("#report-download-word");
     const html = get("#report-download-html");
@@ -486,6 +547,72 @@ ${reportMarkup(report, 1)}
     });
 
     const selectedSources = () => sources.filter(asset => selected.has(asset.id));
+    const qualitySources = () => selectedSources().filter(asset => asset.type !== "indexed-table");
+
+    function matchingEvidence() {
+      return [...submitted].filter(([, item]) => item.ids.every(id => selected.has(id)))
+        .map(([key, item]) => ({ ...item.evidence, reportKey: key }));
+    }
+
+    function enabledParts(chapter) {
+      const available = measuredParts.get(chapter.key) ?? chapter.parts;
+      return available.filter(part => !omittedParts.get(chapter.key)?.has(part));
+    }
+
+    function syncChapterChecks() {
+      const byKey = new Map(chapters.map(chapter => [chapter.key, chapter]));
+      for (const input of chapterList.querySelectorAll("input")) {
+        const chapter = byKey.get(input.value);
+        const allowed = measuredParts.get(chapter.key) ?? chapter.parts;
+        const parts = enabledParts(chapter);
+        if (input.dataset.part) {
+          input.checked = parts.includes(input.dataset.part);
+          input.disabled = !allowed.includes(input.dataset.part);
+        } else {
+          input.checked = parts.length > 0 && parts.length === allowed.length;
+          input.indeterminate = parts.length > 0 && !input.checked;
+          input.disabled = !allowed.length;
+        }
+      }
+      const active = chapters.filter(chapter => enabledParts(chapter).length);
+      const fullySelected = chapters.every(chapter => enabledParts(chapter).length === (measuredParts.get(chapter.key) ?? chapter.parts).length);
+      chaptersAll.disabled = fullySelected;
+      chaptersClear.disabled = !active.length;
+      get("[data-report-chapter-count]").textContent = chapters.length
+        ? "已选 " + active.length + " / " + chapters.length + " 章" : "选择诊断数据后可勾选章节。";
+    }
+
+    function renderChapters() {
+      chapters = reportChapters(selectedSources(), {
+        alignment: alignment.checked ? true : undefined, experiment: experiment.checked ? true : undefined,
+        evidence: processing.checked ? matchingEvidence() : [],
+      });
+      const fragment = document.createDocumentFragment();
+      for (const chapter of chapters) {
+        const group = document.createElement("div");
+        group.className = "report-chapter";
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", chapter.heading);
+        const checkbox = (title, part) => {
+          const label = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.value = chapter.key;
+          if (part) input.dataset.part = part;
+          else label.className = "report-chapter-title";
+          label.append(input, document.createTextNode(title));
+          return label;
+        };
+        group.append(checkbox(chapter.heading));
+        const children = document.createElement("div");
+        children.className = "report-chapter-parts";
+        for (const part of chapter.parts) children.append(checkbox(partNames[part], part));
+        group.append(children);
+        fragment.append(group);
+      }
+      chapterList.replaceChildren(fragment);
+      syncChapterChecks();
+    }
 
     function feedback(message, error = false) {
       status.textContent = message;
@@ -493,22 +620,29 @@ ${reportMarkup(report, 1)}
     }
 
     function updateButtons() {
-      generate.disabled = busy || !selected.size;
+      generate.disabled = busy || !chapters.some(chapter => enabledParts(chapter).length);
       word.disabled = !fresh || busy || typeof toWord !== "function";
       html.disabled = !fresh || busy;
       selectAll.disabled = selected.size === sources.length;
       clear.disabled = !selected.size;
       alignment.disabled = experiment.disabled = !sources.length;
-      const included = [...submitted.values()].filter((item) => item.ids.every((id) => selected.has(id)));
+      const included = matchingEvidence();
       processing.disabled = !included.length;
       get("[data-report-evidence]").textContent = included.length ? included.length + " 份证据匹配当前范围" : "";
     }
 
-    function invalidate() {
+    function invalidate(refreshOutline = true) {
       version++;
       fresh = false;
-      feedback(report ? "当前选择已更新，请重新生成报告后下载。" : "");
-      quality?.setSources(selectedSources());
+      if (refreshOutline !== false) {
+        measuredParts.clear();
+        renderChapters();
+      } else syncChapterChecks();
+      preview.hidden = true;
+      preview.replaceChildren();
+      feedback(!selected.size || !chapters.some(chapter => enabledParts(chapter).length) ? "" :
+        report ? "当前选择已更新，请重新生成报告。" : "");
+      quality?.setSources(qualitySources());
       updateButtons();
     }
 
@@ -582,21 +716,25 @@ ${reportMarkup(report, 1)}
     }
 
     async function generateReport() {
-      if (busy || !selected.size) return;
+      if (busy || generate.disabled) return;
       const request = ++version;
       const chosen = selectedSources();
+      const chapterSelection = new Map(chapters.map(chapter => [chapter.key, enabledParts(chapter)]));
       busy = true;
       fresh = false;
       updateButtons();
-      feedback(chosen.some(asset => asset.type === "video" && !asset.scan?.frames?.length && !scans.has(asset))
+      feedback(chapters.some(chapter => chapter.kind === "source" && chapter.data.type === "video" &&
+        chapterSelection.get(chapter.key).length && !chapter.data.scan?.frames?.length && !scans.has(chapter.data))
         ? "正在生成报告并抽查视频帧…" : "正在生成诊断报告…");
       try {
         const output = await buildReport(chosen, {
           allSources: sources,
           alignment: alignment.checked ? getAlignment?.() ?? null : undefined,
           experiment: experiment.checked ? getExperiment?.() ?? null : undefined,
-          evidence: processing.checked ? [...submitted.values()].filter((item) => item.ids.every((id) => selected.has(id))).map((item) => item.evidence) : [],
+          evidence: processing.checked ? matchingEvidence() : [],
           groupings: new Map(groupings),
+          chapterSelection,
+          onAvailableParts(key, parts) { if (request === version) measuredParts.set(key, parts); },
           scanVideo: typeof scanVideo === "function" ? cachedScan : undefined,
           cancelled: () => request !== version,
         });
@@ -610,8 +748,9 @@ ${reportMarkup(report, 1)}
         if (request === version) feedback(error.message || "无法生成诊断报告。", true);
       } finally {
         busy = false;
+        syncChapterChecks();
         updateButtons();
-        quality?.setSources(selectedSources());
+        quality?.setSources(qualitySources());
       }
     }
 
@@ -643,6 +782,28 @@ ${reportMarkup(report, 1)}
       updateCheckboxes();
       invalidate();
     });
+    chapterList.addEventListener("change", event => {
+      const input = event.target;
+      const chapter = chapters.find(entry => entry.key === input.value);
+      if (!chapter) return;
+      const excluded = new Set(omittedParts.get(chapter.key));
+      const part = input.dataset.part;
+      if (!part) omittedParts.set(chapter.key, new Set(input.checked ? [] : chapter.parts));
+      else {
+        if (input.checked) excluded.delete(part);
+        else excluded.add(part);
+        omittedParts.set(chapter.key, excluded);
+      }
+      invalidate(false);
+    });
+    chaptersAll.addEventListener("click", () => {
+      for (const entry of chapters) omittedParts.delete(entry.key);
+      invalidate(false);
+    });
+    chaptersClear.addEventListener("click", () => {
+      for (const entry of chapters) omittedParts.set(entry.key, new Set(entry.parts));
+      invalidate(false);
+    });
     alignment.addEventListener("change", invalidate);
     experiment.addEventListener("change", invalidate);
     processing.addEventListener("change", invalidate);
@@ -658,11 +819,13 @@ ${reportMarkup(report, 1)}
     html.addEventListener("click", () => {
       if (fresh && report) download(new Blob([renderReportHtml(report)], { type: "text/html;charset=utf-8" }), "html");
     });
+    renderChapters();
     updateButtons();
-    return { setSources, selectSources, addEvidence, generateReport };
+    return { setSources, selectSources, addEvidence, generateReport,
+      sourceChanged(id) { if (selected.has(id)) invalidate(); } };
   }
 
-  const api = { buildReport, mount, renderReportHtml };
+  const api = { buildReport, reportChapters, mount, renderReportHtml };
   if (commonJS) module.exports = api;
   else global.DataBeautyReports = api;
 })(globalThis);

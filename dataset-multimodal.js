@@ -250,6 +250,32 @@
     return { x, project, encode, decode, predict: (vector) => decode(project(vector)) };
   }
 
+  function fitRadial(train, config) {
+    const bandwidth = config.bandwidth ?? 1;
+    const limit = config.centers ?? 12;
+    if (!Number.isFinite(bandwidth) || bandwidth < .05 || bandwidth > 10 ||
+        !Number.isInteger(limit) || limit < 2 || limit > 32) throw new Error("核宽度须为 0.05–10，中心数须为 2–32 的整数。");
+    const x = statistics(train.map(pair => pair.a));
+    const standardized = train.map(pair => x.standardize(pair.a));
+    const distance = (a, b) => a.reduce((sum, value, i) => sum + (value - b[i]) ** 2, 0) / a.length;
+    const centers = [standardized[0]];
+    const nearest = new Float64Array(train.length).fill(Infinity);
+    while (centers.length < Math.min(limit, train.length)) {
+      const last = centers[centers.length - 1];
+      let farthest = 0;
+      for (let i = 0; i < nearest.length; i++) {
+        nearest[i] = Math.min(nearest[i], distance(standardized[i], last));
+        if (nearest[i] > nearest[farthest]) farthest = i;
+      }
+      if (nearest[farthest] < 1e-12) break;
+      centers.push(standardized[farthest]);
+    }
+    const expand = vector => [...vector, ...centers.map(center => Math.exp(-distance(vector, center) / (2 * bandwidth ** 2)))];
+    const regression = fitRidge(train.map((pair, i) => ({ a: expand(standardized[i]), b: pair.b })), config.regularization ?? .02);
+    const project = vector => vector?.length === x.center.length ? regression.project(expand(x.standardize(vector))) : null;
+    return { project, encode: regression.encode, decode: regression.decode, centerCount: centers.length };
+  }
+
   function fitDonors(train, model, config) {
     const query = new Map(tokens(semanticText(config.prompt)).map((term) => [term, 1]));
     const donors = train.map(({ a, b, caption, index }) => {
@@ -314,7 +340,8 @@
     }
     const train = comparable.slice(0, trainCount), test = comparable.slice(trainCount);
     try {
-      const model = fitRidge(train, config.regularization ?? .02);
+      const linear = fitRidge(train, config.regularization ?? .02);
+      const model = config.strategy === "rbf" ? fitRadial(train, config) : linear;
       const project = config.strategy === "attention" ? fitDonors(train, model, config) : model.project;
       const predict = (vector) => model.decode(project(vector));
       const predictions = test.map((pair) => predict(pair.a));
@@ -322,9 +349,19 @@
       const maes = test[0].b.map((_, j) => test.reduce((sum, pair, row) =>
         sum + Math.abs(predictions[row][j] - pair.b[j]) / test.length, 0));
       if (!maes.every(Number.isFinite)) throw new Error("留出误差超出可计算范围，请先缩放特征。");
+      let linearMaes;
+      if (config.strategy === "rbf") {
+        linearMaes = Array(maes.length).fill(0);
+        for (const pair of test) {
+          const baseline = linear.predict(pair.a);
+          if (!baseline) throw new Error("线性基线预测超出可计算范围，请先缩放特征。");
+          baseline.forEach((value, j) => { linearMaes[j] += Math.abs(value - pair.b[j]) / test.length; });
+        }
+      }
       return {
         ...summary, trainCount, testCount: test.length, maes, timed, holdoutStart: timed ? test[0].timestamp : null,
-        predict, sourceEmbedding: model.project, targetEmbedding: model.encode
+        ...(linearMaes ? { centerCount: model.centerCount, linearMaes } : {}),
+        predict, sourceEmbedding: config.strategy === "rbf" ? project : linear.project, targetEmbedding: model.encode
       };
     } catch (error) {
       return { ...summary, timed, error: error.message };
@@ -457,7 +494,7 @@
         complete_pairs: alignment.pairCount, duplicates_excluded: alignment.duplicated,
         dimensions_excluded: alignment.dimensionExcluded, quality_excluded: alignment.qualityExcluded, training_rows: alignment.trainCount,
         holdout_rows: alignment.testCount, holdout_order: alignment.timed ? "latest_pair_time" : "input", holdout_start_s: alignment.holdoutStart,
-        mae: alignment.maes, error: alignment.error
+        mae: alignment.maes, linear_baseline_mae: alignment.linearMaes, radial_centers: alignment.centerCount, error: alignment.error
       } : null,
       records: result.rows.map((row) => Object.fromEntries(rowValues(row, config).map((value, index) => [columns[index], value]))),
       source: result.rows.map((row) => aliased
@@ -492,13 +529,15 @@
         "含隐私标记的样本统一进入复核队列，图像和音视频内容需单独检查。"
       ],
       tables: [{ headers: ["模态", "已观测样本", "未观测样本"], rows: types.map((type, i) => [names[type], coverage[i], rows.length - coverage[i]]) },
+        ...(alignment?.linearMaes ? [{ caption: "同一留出集的补偿误差", headers: ["目标特征维度", "径向基 MAE", "线性基线 MAE"],
+          rows: alignment.maes.map((value, i) => [i + 1, show(value), show(alignment.linearMaes[i])]) }] : []),
         ...(reviewed.length ? [{ caption: "待复核配对（最多 30 条）", headers: ["样本", "处置", "原因"],
           rows: reviewed.slice(0, 30).map((row) => [row.key, row.quarantined ? "隔离" : "标记", row.pairIssues.join("、")]) }] : [])],
       plots: [{ title: "各模态观测覆盖", type: "bar", labels: types.map((type) => names[type]), values: coverage }]
     };
   }
 
-  function mount(host, { download, saveTable, onDiagnostic }) {
+  function mount(host, { download, saveTable, onDiagnostic, onRun }) {
     const options = (list) => list.map(([key, label]) => '<option value="' + key + '">' + label + "</option>").join("");
     const modalityOptions = options(Object.entries(names));
     host.innerHTML = [
@@ -511,21 +550,23 @@
       '<label class="field">目标模态<select data-mm-b>' + modalityOptions + "</select></label>",
       '<label class="field">语义比较<select data-mm-semantic><option value="lexical">配对描述 · TF-IDF</option><option value="embedding">同空间嵌入 · 余弦</option></select></label>',
       '<label class="field">缺失策略<select data-mm-strategy><option value="ridge">岭回归 · 共享特征补偿</option>',
-      '<option value="attention">提示 / 注意力加权</option><option value="mask">仅标记与掩码融合</option></select></label>',
+      '<option value="rbf">非线性补偿 · 高斯径向基回归</option><option value="attention">提示 / 注意力加权</option><option value="mask">仅标记与掩码融合</option></select></label>',
       '<label class="field">时间容差（秒）<input type="number" data-mm-tolerance min="0" step=".05" value=".4"></label>',
       '<label class="field">目标时间偏移（秒）<input type="number" data-mm-offset step=".05" value="0"></label>',
       '<label class="field">配对核验<select data-mm-quality><option value="observe">标记待复核</option>' +
       '<option value="exclude-invalid">隔离重复、坏引用和时间超差</option><option value="require-time">同时要求已配对样本有双侧时标</option></select></label>',
       '<label class="field">补偿特征建议权重<input type="number" data-mm-weight min="0" max="1" step=".01" value=".25"></label>',
       '<label class="field">隐私一致性<select data-mm-privacy><option value="alias">统一样本代号并掩码</option><option value="mask">保留掩码后的样本键</option></select></label></div>',
-      '<details><summary>指定输入特征和注意力参数</summary><div class="modal-grid">',
+      '<details><summary>输入特征与补偿模型参数</summary><div class="modal-grid">',
       '<label class="field">来源特征列<select data-mm-feature-a multiple></select></label>',
       '<label class="field">目标特征列<select data-mm-feature-b multiple></select></label>',
       '<label class="field">岭回归正则<input type="number" data-mm-ridge min=".00001" step=".01" value=".02"></label>',
+      '<label class="field">径向基中心数<input type="number" data-mm-centers min="2" max="32" step="1" value="12"></label>',
+      '<label class="field">高斯核宽度<input type="number" data-mm-bandwidth min=".05" max="10" step=".05" value="1"></label>',
       '<label class="field">提示关键词<input type="text" data-mm-prompt placeholder="例如：设备发热"></label>',
       '<label class="field">注意力温度<input type="number" data-mm-temperature min=".01" step=".05" value=".35"></label></div>',
       '<p class="modal-method">未指定时识别带模态前缀的数值列，或提取媒体的尺寸、时长等基础特征。完整配对按两侧齐备时间排序，训练和留出以不同时间划界。时间不全时按输入顺序划分。重复键不参与拟合或评估。</p>',
-      '<p class="modal-method">岭回归把来源映射到训练集标准化目标空间。提示加权用词元匹配和来源特征相似度为训练样本赋权。同空间余弦和掩码融合使用已处在同一坐标空间、维度和顺序一致的数值列。</p></details>',
+      '<p class="modal-method">径向基回归在训练数据中选取分散的中心，用高斯核学习弯曲关系，同一留出集上的线性基线供比较。核宽度按标准化特征计算。提示加权使用训练样本的词元和特征相似度。同空间融合要求坐标、维度和顺序一致。</p></details>',
       '<div class="actions"><button class="button primary" type="button" data-mm-run>运行对齐与诊断</button>',
       '<button class="button ghost small" type="button" data-mm-report disabled>加入诊断报告</button></div>',
       '<p data-mm-status aria-live="polite" class="modal-method"></p>',
@@ -567,6 +608,7 @@
         ...pairing, strategy, semantic: find("semantic").value, pairQuality: find("quality").value, offsets: { [pairing.b]: numeric("offset", -Infinity) },
         tolerance: numeric("tolerance", 0), inferredWeight: strategy === "mask" ? 0 : numeric("weight", 0, 1),
         regularization: strategy === "mask" ? null : numeric("ridge", .00001),
+        ...(strategy === "rbf" ? { bandwidth: numeric("bandwidth", .05, 10), centers: numeric("centers", 2, 32) } : {}),
         temperature: strategy === "attention" ? numeric("temperature", .01) : null,
         prompt: strategy === "attention" ? find("prompt").value : ""
       };
@@ -642,7 +684,14 @@
           (cfg.semantic === "embedding" && !result.compareEmbedding ? "。同空间模式需提供维度一致的数值列。" : "") +
           (alignment?.error ? "。 " + alignment.error : "") +
           (alignment?.maes ? "。 " + (alignment.timed ? "按时间" : "按清单顺序") + "留出 " + alignment.testCount +
-            " 条，各维 MAE " + alignment.maes.map(show).join(" / ") : "");
+            " 条，各维 MAE " + alignment.maes.map(show).join(" / ") : "") +
+          (alignment?.linearMaes ? "。线性基线 MAE " + alignment.linearMaes.map(show).join(" / ") + "，实际核中心 " + alignment.centerCount + " 个。" : "");
+        const safeConfig = { ...cfg };
+        if (cfg.privacy === "alias") delete safeConfig.prompt;
+        onRun?.({ title: "多模态对齐与补偿", settings: safeConfig, metrics: {
+          样本数: result.rows.length, 补偿数: totals.inferred, 融合数: totals.fused, 隔离数: totals.quarantined,
+          ...(alignment?.maes ? { 训练配对: alignment.trainCount, 留出配对: alignment.testCount, 留出MAE: alignment.maes } : {})
+        } });
         find("result").hidden = false;
         find("report").disabled = false;
       } catch (error) {
@@ -663,9 +712,14 @@
       find("feature-" + key).selectedIndex = -1;
       if (dataset) overview();
     });
-    for (const key of ["strategy", "semantic", "tolerance", "offset", "quality", "weight", "ridge", "temperature", "prompt"]) {
+    for (const key of ["strategy", "semantic", "tolerance", "offset", "quality", "weight", "ridge", "centers", "bandwidth", "temperature", "prompt"]) {
       find(key).addEventListener("change", settingsChanged);
     }
+    const toggleRadial = () => {
+      for (const key of ["centers", "bandwidth"]) find(key).disabled = find("strategy").value !== "rbf";
+    };
+    find("strategy").addEventListener("change", toggleRadial);
+    toggleRadial();
     find("run").addEventListener("click", run);
     find("report").addEventListener("click", () => {
       if (!result) return;
