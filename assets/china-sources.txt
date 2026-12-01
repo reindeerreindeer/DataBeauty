@@ -1,0 +1,32 @@
+中国城市地理数据
+
+城市代表点和名称
+
+GeoNames contributors, Creative Commons Attribution 4.0 International.
+https://www.geonames.org/
+https://creativecommons.org/licenses/by/4.0/
+https://download.geonames.org/export/dump/readme.txt
+
+取自 2026-11-23 的 GeoNames CN、HK、MO、TW 数据快照。保留 384 个城市及地级区域代表点，按一级行政区组织名称别名。中国大陆地级区域优先采用同名行政中心的坐标，其余条目采用地名录中的行政区代表坐标。厦门和三门峡的行政中心没有地级代码，分别按同省同名合并别名并保留行政中心坐标。提取名称和常用别名，补充简体名称变体，坐标保留四位小数。
+
+原始 ZIP 及 SHA-256
+https://download.geonames.org/export/dump/CN.zip
+585b09068db6b24a5c2a45e1065613224ae63c8d75443916591bccfb5200fb52
+https://download.geonames.org/export/dump/HK.zip
+4b13aeed5f90fded336134d1e197a20359f2e500459937b7e1589b10b951bee6
+https://download.geonames.org/export/dump/MO.zip
+425e7a89c7c00abaa58e1bd4f81577324229c2c419fae65fa96ce599c89df85e
+https://download.geonames.org/export/dump/TW.zip
+558ebb1b45ebc0389d7f56ff090b40e283fdb904d916969f991a4ca5be5d327c
+
+地图边界
+
+Made with Natural Earth. 1:10m Admin 1 – States, Provinces v5.1.1 (public domain).
+https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/
+https://www.naturalearthdata.com/about/terms-of-use/
+
+从原始数据筛选 CHN、HKG、MAC、TWN，共得到 72 个地图要素。保留面边界、中文地名和来源的 adm0_a3 归属代码，坐标保留三位小数。省域填色时合并相同归属的子区域。
+
+原始 ZIP 及 SHA-256
+https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_1_states_provinces.zip
+efc59726337323058f9446210adc96673179cd344e053666ee3d28cb58ba2b05

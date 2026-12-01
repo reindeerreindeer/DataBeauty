@@ -1,0 +1,15 @@
+.project-panel {
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel, #eef4fb);
+  color: var(--ink);
+}
+.project-panel > summary { cursor: pointer; padding: 11px 14px; font-weight: 720; }
+.project-body { display: grid; gap: 10px; padding: 0 14px 14px; }
+.project-body p { margin: 0; color: var(--muted); font-size: .875rem; }
+.project-body .actions { margin: 0; }
+.project-status:empty { display: none; }
+.project-status.is-error { color: #8e3344; }
+.project-pending { padding: 10px; border: 1px solid var(--line); border-radius: 7px; }
+.project-pending ul { margin: 7px 0 10px; padding-inline-start: 21px; overflow-wrap: anywhere; }

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e5eef8">
+  <meta name="description" content="DataBeauty 可诊断和预处理表格、时序、文本、图像、音频、视频和多模态数据集，并生成图表大屏及 Word 报告。">
+  <title>DataBeauty</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./dashboard.css">
+  <link rel="stylesheet" href="./reports.css">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./dataset-tabular.css">
+  <link rel="stylesheet" href="./dataset-text-image.css">
+  <link rel="stylesheet" href="./dataset-av.css">
+  <link rel="stylesheet" href="./corpus-workbench.css">
+  <link rel="stylesheet" href="./regmix-workbench.css">
+  <link rel="stylesheet" href="./quality-workbench.css">
+  <link rel="stylesheet" href="./model-audit.css">
+  <link rel="stylesheet" href="./project.css">
+  <script src="./core.js" defer></script>
+  <script src="./dashboard.js" defer></script>
+  <script src="./reports.js" defer></script>
+  <script src="./report-word.js" defer></script>
+  <script src="./media.js" defer></script>
+  <script src="./charts.js" defer></script>
+  <script src="./dataset-input.js" defer></script>
+  <script src="./jsonl-stream.js" defer></script>
+  <script src="./corpus-quality.js" defer></script>
+  <script src="./corpus-workbench.js" defer></script>
+  <script src="./regmix-workbench.js" defer></script>
+  <script src="./dataset-studio.js" defer></script>
+  <script src="./dataset-examples.js" defer></script>
+  <script src="./dataset-tabular.js" defer></script>
+  <script src="./text-keywords.js" defer></script>
+  <script src="./text-sentiment.js" defer></script>
+  <script src="./dataset-text-image.js" defer></script>
+  <script src="./dataset-av.js" defer></script>
+  <script src="./dataset-multimodal.js" defer></script>
+  <script src="./dashboard-explorer.js" defer></script>
+  <script src="./diagnostics.js" defer></script>
+  <script src="./diagnostic-findings.js" defer></script>
+  <script src="./quality-workbench.js" defer></script>
+  <script src="./model-audit.js" defer></script>
+  <script src="./project.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">跳到数据工作台</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#main" aria-label="DataBeauty 首页">
+        <span class="brand-wordmark" aria-hidden="true"><span class="brand-data">Data</span><span class="brand-beauty">Beauty</span></span>
+        <span class="brand-spark" aria-hidden="true"></span>
+      </a>
+      <nav class="main-nav" aria-label="工作台导航">
+        <a href="#workspace" aria-label="数据工作台">数据<span class="nav-extra">工作台</span></a>
+        <a class="nav-dashboard" href="#dashboard" aria-label="数据大屏"><span class="nav-extra">数据</span>大屏</a>
+        <a href="#advanced" aria-label="高级多模态"><span class="nav-extra">高级</span>多模态</a>
+        <a href="#reports" aria-label="诊断报告"><span class="nav-extra">诊断</span>报告</a>
+      </nav>
+      <span class="privacy-note"><span class="lock-icon" aria-hidden="true"></span>浏览器内处理</span>
+    </div>
+  </header>
+
+  <main id="main" class="shell">
+    <section id="drop-zone" class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">数据诊断<br><span>分析与预处理</span></h1>
+        <p>检查表格、时序和多模态数据。从原始样本到处理结果，可在大屏探索，也可生成带图表的诊断报告。</p>
+        <div class="hero-actions">
+          <button type="button" class="button primary" data-import><span class="upload-icon" aria-hidden="true"></span>导入文件</button>
+          <button type="button" class="button ghost" data-import-directory>导入文件夹</button>
+          <button type="button" class="button secondary" data-demo><span class="play-icon" aria-hidden="true"></span>导入示例数据</button>
+        </div>
+        <div class="drop-hint">
+          <span class="drop-icon" aria-hidden="true"></span>
+          <div><strong>也可拖放文件或数据集 ZIP</strong><span>支持 Excel、CSV、JSONL、NDJSON、文本、图片和音视频。XZ 压缩语料使用 .jsonl.xz 或 .ndjson.xz 扩展名。</span></div>
+        </div>
+        <p id="import-status" class="import-status" role="status" aria-live="polite"></p>
+      </div>
+
+      <input type="file" id="files" accept=".csv,.tsv,.json,.jsonl,.ndjson,.jsonl.xz,.ndjson.xz,.xz,.xlsx,.xls,.xlsb,.xlsm,.ods,.zip,.txt,.text,.md,.markdown,.log,.srt,.vtt,image/*,audio/*,video/*" multiple hidden>
+      <input type="file" id="directories" webkitdirectory multiple hidden>
+    </section>
+
+    <section id="workspace" class="module" aria-labelledby="workspace-title">
+      <div class="module-heading">
+        <div><h2 id="workspace-title">数据工作台</h2><p>按数据类型检查分布和样本，配置处理方式并预览结果。</p></div>
+      </div>
+
+      <div class="workspace-grid">
+        <aside id="workspace-assets" class="panel assets-panel" aria-labelledby="assets-title">
+          <div class="panel-heading assets-heading">
+            <h3 id="assets-title">已导入数据</h3>
+            <span id="asset-count" class="asset-count">0</span>
+          </div>
+          <div class="actions assets-actions">
+            <button type="button" class="button secondary small" data-import>导入文件</button>
+            <button type="button" class="button ghost small" data-import-directory>导入文件夹</button>
+          </div>
+          <p id="asset-import-status" class="muted"></p>
+          <div id="asset-list" class="asset-list" role="region" aria-labelledby="assets-title" tabindex="0"><p class="empty-note">尚未导入文件</p></div>
+        </aside>
+
+        <div class="workspace-main">
+          <details id="project-workbench" class="project-panel"></details>
+          <section id="corpus-workbench" hidden></section>
+          <div id="dataset-workbench"></div>
+          <section id="regmix-workbench" hidden></section>
+        </div>
+      </div>
+    </section>
+
+    <section id="dashboard" class="module" aria-labelledby="dashboard-title">
+      <div class="module-heading">
+        <div><h2 id="dashboard-title">数据大屏</h2><p>挑选行列，绑定图表字段，查看时序、地图和分组统计。</p></div>
+      </div>
+      <div id="dashboard-explorer"></div>
+      <details class="dashboard-summary">
+        <summary>分组统计与指标卡</summary>
+        <div id="dashboard-app"></div>
+      </details>
+    </section>
+
+    <section id="advanced" class="module" aria-labelledby="advanced-title">
+      <div class="module-heading"><h2 id="advanced-title">高级多模态</h2></div>
+      <section id="media" class="advanced-section" aria-labelledby="media-title">
+        <div class="advanced-heading module-heading">
+          <div><h3 id="media-title">媒体对齐</h3><p>用同一时间轴预览时序、音视频与字幕，校正媒体时间偏移。</p></div>
+          <button type="button" class="button secondary small" data-demo="media" title="导入声振示例，练习校正偏移">导入示例数据</button>
+        </div>
+        <div class="panel media-panel">
+          <div class="media-settings">
+            <div class="control-grid media-controls">
+            <label class="field">时序轨道数据表<select id="table-select"><option value="">未选择</option></select></label>
+            <label class="field">时间字段<select id="time-column"><option value="">原始行序</option></select></label>
+            <label class="field">数值字段<select id="value-column"><option value="">未选择</option></select></label>
+            <label class="field">数值时间单位<select id="time-unit"><option value="s">秒</option><option value="ms">毫秒</option></select></label>
+              <label class="field">音频<select id="audio-select"><option value="">未选择</option></select></label>
+              <label class="field">视频<select id="video-select"><option value="">未选择</option></select></label>
+              <label class="field">文本<select id="text-select"><option value="">未选择</option></select></label>
+              <label class="field">图像<select id="image-select"><option value="">未选择</option></select></label>
+              <label class="field">音频偏移（秒）<input type="number" id="audio-offset" step="0.1" value="0"></label>
+              <label class="field">视频偏移（秒）<input type="number" id="video-offset" step="0.1" value="0"></label>
+            </div>
+            <label class="checkbox-row"><input type="checkbox" id="hide-audio">模拟音频缺失</label>
+          </div>
+          <div class="timeline-panel">
+            <div class="timeline-heading">
+              <h3>同步时间轴</h3>
+              <button type="button" id="play-sync" class="button secondary small" aria-pressed="false">同步播放</button>
+            </div>
+            <div class="timeline-controls">
+              <input id="timeline" type="range" min="0" max="0" step="0.01" value="0" aria-label="同步播放位置">
+              <output id="timeline-time" for="timeline">0.00 秒</output>
+            </div>
+            <div id="timeline-tracks"></div>
+          <p id="media-series-value" class="muted" hidden></p>
+            <p id="media-status" class="empty-note" role="status" aria-live="polite">导入媒体后，在上方选择要查看的文件。</p>
+          </div>
+          <div id="media-details" class="media-grid"></div>
+        </div>
+      </section>
+
+      <section id="experiment" class="advanced-section" aria-labelledby="experiment-title">
+        <div class="advanced-heading module-heading">
+          <div><h3 id="experiment-title">分类实验</h3><p>在同一批辅助模态缺失的留出数据上，比较主模态基线、特征补全和知识蒸馏。</p></div>
+          <button type="button" class="button secondary small" data-demo="experiment">导入示例数据</button>
+        </div>
+        <div class="panel experiment-panel">
+          <div class="control-grid model-controls">
+            <label class="field">实验数据表<select id="model-table"><option value="">尚无数据表</option></select></label>
+            <label class="field">二分类标签<select id="label-column"><option value="">未选择</option></select></label>
+            <label class="field">排序字段<select id="order-column"><option value="">原始行序</option></select></label>
+          </div>
+          <div class="feature-grid">
+            <fieldset><legend>主模态特征</legend><div id="primary-features" class="field-pills"><span class="muted">导入数据表后选择</span></div></fieldset>
+            <fieldset><legend>辅助模态特征</legend><div id="auxiliary-features" class="field-pills"><span class="muted">导入数据表后选择</span></div></fieldset>
+          </div>
+          <div id="model-audit"></div>
+          <div class="actions model-actions">
+            <button type="button" class="button primary" id="run-model">运行比较</button>
+            <button type="button" class="button secondary" id="export-model">导出实验结果</button>
+          </div>
+          <p id="model-status" class="empty-note" role="status" aria-live="polite">选定标签和数值特征后运行实验。</p>
+          <div id="model-results"></div>
+          <details class="protocol">
+            <summary>实验方式</summary>
+            <p>选择二分类标签和两组互不重叠的数值特征，每组至少一个字段。按指定时间字段排序，或使用原始行序，末尾数据留作评估。</p>
+            <p>使用标签和两组特征均完整的训练行。统一遮蔽留出集中的辅助特征，分别评估主模态逻辑回归、岭回归补全后融合，以及用全模态教师软标签训练的主模态学生模型。</p>
+            <p>全模态教师另在原本两组特征均完整的留出行上评估，作为参考，评估行数可能不同。</p>
+          </details>
+        </div>
+      </section>
+    </section>
+
+    <section id="reports" class="module" aria-labelledby="reports-title">
+      <div class="module-heading">
+        <div><h2 id="reports-title">诊断报告</h2><p>选择要检查的数据，预览异常、证据图表和处理建议，再下载 Word 或 HTML。</p></div>
+      </div>
+      <div id="report-tools"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer shell"><span class="brand-wordmark" aria-label="DataBeauty"><span class="brand-data">Data</span><span class="brand-beauty">Beauty</span></span><span>导入的文件在当前浏览器中处理</span></footer>
+</body>
+</html>
