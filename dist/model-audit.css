@@ -1,0 +1,86 @@
+.db-model-audit {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-block: 14px;
+}
+
+.db-ma-block, .db-ma-audit-result {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+}
+
+.db-ma-block > summary, .db-ma-feature-checks > summary {
+  cursor: pointer;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.db-ma-block > summary { padding: 11px 12px; }
+.db-ma-block[open] > summary { border-bottom: 1px solid var(--line); }
+
+.db-ma-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 530;
+}
+
+.db-ma-body, .db-ma-audit-result { padding: 10px 12px; }
+.db-model-audit p { margin-block: 7px; overflow-wrap: anywhere; }
+.db-ma-body > p:first-child { margin-top: 0; }
+
+.db-ma-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 9px 12px;
+  margin-block: 10px;
+}
+
+.db-ma-grid .field, .db-ma-method, .db-ma-grid .field :is(input, select) { min-width: 0; }
+.db-ma-grid .field :is(input, select) { width: 100%; }
+.db-ma-override { border-top: 1px solid var(--line); padding-top: 10px; }
+.db-ma-method { max-width: min(100%, 25rem); margin-block: 12px 6px; }
+
+.db-ma-warning {
+  border-inline-start: 3px solid #b17a32;
+  border-radius: 4px;
+  padding: 8px 10px;
+  background: #fff6e9;
+  color: #613f17;
+  font-size: .875rem;
+}
+
+.db-ma-feature-checks { margin-top: 10px; }
+.db-ma-scroll { max-width: 100%; overflow: auto; margin-block: 7px; }
+.db-ma-scroll .data-table tbody th { position: static; }
+.db-ma-matrix td { min-width: 5rem; padding: 5px; }
+
+.db-ma-cell {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface, #fff);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: center;
+}
+
+.db-ma-cell small { color: var(--muted); white-space: nowrap; }
+.db-ma-cell:hover, .db-ma-cell[aria-pressed="true"] { border-color: var(--accent); background: #edf4fd; }
+.db-ma-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.db-ma-comparison { margin-top: 12px; }
+.db-ma-comparison h4 { margin-block: 0 6px; }
+
+@media (max-width: 460px) {
+  .db-ma-body, .db-ma-audit-result { padding-inline: 9px; }
+  .db-ma-block > summary { padding-inline: 9px; }
+}

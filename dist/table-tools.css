@@ -1,0 +1,144 @@
+.table-tools, .table-tools-card {
+  min-width: 0;
+}
+
+.table-tools-workspace {
+  display: grid;
+  gap: 14px;
+}
+
+.table-tools-card {
+  overflow: hidden;
+  border: 1px solid var(--ink, #212639);
+  border-radius: var(--radius);
+  background: var(--paper, #fff);
+  box-shadow: 2px 2px 0 var(--ink, #212639);
+}
+
+.table-tools-heading, .table-tools-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 48px;
+  padding: 8px 13px;
+}
+
+.table-tools-heading {
+  border-bottom: 1px solid var(--ink, #212639);
+  color: var(--ink, #212639);
+}
+
+.table-tools-heading-quality { background: var(--mint, #d2dff4); }
+.table-tools-heading-recipe { background: var(--butter, #bfcff9); }
+.table-tools-heading-preview { background: var(--sky, #d8eeff); }
+.table-tools-source { min-width: 0; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-tools-source, .table-tools-count { font-size: .84rem; font-weight: 650; }
+.table-tools-count, .table-tools-pages output { font-variant-numeric: tabular-nums; }
+
+.table-tools-profile { max-height: 11rem; }
+.table-tools-preview { max-height: 23rem; }
+.table-tools .data-table { min-width: 100%; }
+.table-tools .data-table td { max-width: 15rem; white-space: pre; }
+
+.table-tools-inspector {
+  display: grid;
+  grid-template-columns: minmax(7rem, 12rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 13px;
+  padding: 11px 13px;
+}
+
+.table-tools-details, .table-tools-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 9px;
+  margin: 0;
+  padding: 0;
+}
+
+.table-tools-details { gap: 8px 18px; }
+.table-tools-details dt, .table-tools-values { font-size: .82rem; }
+.table-tools-details dt { color: var(--muted, #4c5268); }
+.table-tools-details dd { margin: 0; font-weight: 670; font-variant-numeric: tabular-nums; }
+.table-tools-values { margin-top: 4px; list-style: none; }
+.table-tools-values li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--ink, #212639);
+  border-radius: var(--radius);
+  background: var(--mint, #d2dff4);
+}
+.table-tools-values span { max-width: 13rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-tools-values strong { flex: none; }
+
+.table-tools-body { display: grid; justify-items: start; gap: 9px; padding: 12px 13px; }
+.table-tools-rules { display: grid; width: 100%; gap: 9px; min-width: 0; }
+.table-tools-rules:empty { display: none; }
+.table-tools-rule {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px 9px;
+  border: 1px solid var(--line, #cccfdc);
+  border-radius: var(--radius);
+}
+.table-tools-rule legend { padding-inline: 5px; font-size: .8rem; font-weight: 650; }
+.table-tools-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.table-tools-fields textarea {
+  width: 100%;
+  min-height: 42px;
+  max-height: 8rem;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--line, #cccfdc);
+  border-radius: 8px;
+  color: var(--ink, #212639);
+  background: var(--paper, #fff);
+  font: inherit;
+  font-weight: 500;
+}
+.table-tools-fields textarea:focus-visible {
+  outline: 3px solid var(--ink, #212639);
+  outline-offset: 2px;
+}
+.table-tools-step-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.table-tools-step-actions button { flex: none; }
+.table-tools-effect, .table-tools-rule-hint { font-size: .8rem; }
+.table-tools-effect { overflow-wrap: anywhere; }
+.table-tools-effect.is-error { color: var(--danger, #2c42a2); }
+.table-tools-footer { justify-content: flex-end; border-top: 1px solid var(--line, #cccfdc); }
+.table-tools-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+.table-tools-pages output { min-width: 3.5em; text-align: center; font-size: .82rem; }
+.table-tools-feedback { padding: 8px 13px; background: var(--peach, #cbd4fa); font-size: .83rem; }
+
+@media (max-width: 560px) {
+  .table-tools-inspector { grid-template-columns: minmax(0, 1fr); }
+  .table-tools-source { max-width: 100%; }
+}
