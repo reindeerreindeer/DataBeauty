@@ -45,12 +45,11 @@
       const state = index % 29 === 0 ? "已退款" : index % 19 === 0 ? "待核对" : "已完成";
       const delay = rounded(10 + random() * 31 + (channel === "企业合作" ? 18 : 0) + (index % 97 === 0 ? 190 : 0));
       const order = "DB" + String(20001 + index);
-      const paid = index % 41 === 0 || (channel === "企业合作" && index >= 270 && index < 342) ? "" :
-        index % 23 === 0 ? price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : price;
+      const paid = index % 41 === 0 || (channel === "企业合作" && index >= 270 && index < 342) ? "" : price;
       const row = [region, index % 37 === 0 ? "  " + channel + " " : channel, date, paid, state,
         state === "待核对" ? "  待核对结算记录 " : state === "已退款" ? "已发起退款" : "常规订单",
         index % 87 === 0 ? city + "市" : city, lon, lat, index % 113 === 0 ? -quantity : quantity,
-        index % 61 === 0 ? Math.round(discount * 100) + "%" : discount, order, index % 43 === 0 ? "NA" : delay, productGroups[index % 5],
+        rounded(discount), order, index % 43 === 0 ? "NA" : delay, productGroups[index % 5],
         index < 270 ? "批次 A" : "批次 B"];
       rows.push(row);
       if (index % 101 === 17) rows.push([...row]);
@@ -263,35 +262,44 @@
 
   async function multimodalExample() {
     const columns = ["sample_id", "image_path", "audio_path", "text_path", "image_timestamp", "audio_timestamp", "text_timestamp",
-      "image_f1", "image_f2", "audio_f1", "audio_f2", "caption", "image_caption", "audio_caption", "contact", "设备", "班次", "工况"];
+      "image_f1", "image_f2", "image_f3", "audio_f1", "audio_f2", "audio_f3", "text_f1", "text_f2", "text_f3",
+      "caption", "image_caption", "audio_caption", "contact", "设备", "班次", "工况"];
     const rows = [];
     const files = [];
-    for (let index = 0; index < 36; index++) {
+    // Synthetic coordinates in one shared space. Two audio records are deliberately swapped.
+    function embedding(index, channel) {
+      const i = channel === 1 && [48, 49].includes(index) ? 97 - index : index;
+      const theta = i * 2.39996323;
+      const z = (i * 17 % 61) / 31 - .96;
+      const radius = Math.sqrt(1 - z * z);
+      const signal = [radius * Math.cos(theta), radius * Math.sin(theta), z];
+      return signal.map((v, k) => rounded(v + channel * (.018 * Math.sin(4 * i + k) + .045 * v * v)));
+    }
+    const missing = ["", "", ""];
+    for (let index = 0; index < 60; index++) {
       const id = "sample-" + String(index + 1).padStart(2, "0");
       const imageName = id + ".png", audioName = id + ".wav", textName = id + ".txt";
-      const noImage = [10, 19, 20, 21, 33].includes(index);
-      const noAudio = [9, 11, 18, 19, 24, 25, 26].includes(index);
-      const noText = [14, 28].includes(index);
+      const noImage = [10, 19, 20, 21, 33, 38, 52, 57].includes(index);
+      const noAudio = [9, 11, 18, 19, 24, 25, 26, 41, 43, 52, 55].includes(index);
+      const noText = [14, 28, 33, 39, 43, 51].includes(index);
       const badReference = index === 31;
       const caption = index % 3 === 0 ? "蓝色刻度 设备正常 低频振动" : index % 3 === 1 ? "红色刻度 外壳发热 频率升高" : "绿色图形 风扇运行 短暂静音";
       const visual = [8, 22, 32].includes(index) ? "绿色图形 机架停止" : caption.split(" ").slice(0, 2).join(" ");
       const audioCaption = ["设备正常 低频振动 持续声响", "外壳发热 频率升高 间歇声响", "风扇运行 短暂静音"][index % 3];
       const t = index * 4;
-      const magnitude = .19 + index % 12 * .065 + (index >= 24 ? .12 : 0);
-      const color = .12 + ((index * 3) % 7) / 10;
-      const device = ["风机 A-02", "压缩机 B-04", "循环泵 C-07"][Math.floor(index / 12)];
+      const device = ["风机 A-02", "压缩机 B-04", "循环泵 C-07", "风机 A-03", "压缩机 B-05"][Math.floor(index / 12)];
       if (!noImage) files.push(await imageFile(imageName, index));
       if (!noAudio && !badReference) files.push(audioFile(audioName, index, true));
       if (!noText) files.push(textFile(textName, device + "\n" + caption + "\n巡检记录 " + (index + 1) +
         (index % 11 === 2 ? "\n联系 dispatch@workshop.example.test" : "")));
-      const drift = [7, 23, 27].includes(index) ? 1.4 : .12 + index * .012;
+      const drift = [7, 23, 27].includes(index) ? 1.4 : .12 + index * .003;
       rows.push([id, noImage ? "" : imageName, noAudio ? "" : audioName, noText ? "" : textName, noImage ? "" : t,
-        noAudio ? "" : rounded(t + drift), noText ? "" : t + .05, noImage ? "" : magnitude, noImage ? "" : color,
-        noAudio ? "" : .08 + 1.6 * magnitude - .2 * color, noAudio ? "" : .04 + .3 * magnitude + .9 * color,
-        caption, noImage ? "" : visual, noAudio ? "" : audioCaption, index % 11 === 2 ? "dispatch@workshop.example.test" : "",
+        noAudio ? "" : rounded(t + drift), noText ? "" : t + .05, ...(noImage ? missing : embedding(index, 0)),
+        ...(noAudio ? missing : embedding(index, 1)), ...(noText ? missing : embedding(index, 2)),
+        noText ? "" : caption, noImage ? "" : visual, noAudio ? "" : audioCaption, !noText && index % 11 === 2 ? "dispatch@workshop.example.test" : "",
         device, index % 6 < 3 ? "白班" : "夜班", ["正常", "温升", "停转"][index % 3]]);
     }
-    return [{ name: "配对清单 · manifest.csv", table: { columns, rows } }, ...files];
+    return [{ name: "配对清单 · manifest.csv", sharedFeatureSpace: "demo-inspection-v1", table: { columns, rows } }, ...files];
   }
 
   async function create(family) {

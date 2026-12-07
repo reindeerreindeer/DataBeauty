@@ -1,0 +1,59 @@
+.cross-source { min-width: 0; }
+.cross-panel { padding: clamp(12px, 1.5vw, 20px); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.cross-panel, .cross-panel [data-cross-form], .cross-panel [data-cross-result], .cross-rule,
+.cross-side, .cross-block { display: grid; min-width: 0; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.cross-panel :is(.cross-status, [data-cross-action-status]):empty { display: none; }
+.cross-guide, .cross-sides, .cross-settings, .cross-pair, .cross-detail, .cross-kpis,
+.cross-distribution { display: grid; min-width: 0; gap: 12px; }
+.cross-guide { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+.cross-guide > div { padding-inline: 17px; }
+.cross-guide > div + div { border-left: 1px solid var(--line); }
+.cross-guide > div:first-child { padding-left: 0; }
+.cross-guide strong { color: var(--accent); font-size: .96rem; }
+.cross-guide p { margin-top: 4px; color: var(--muted); font-size: .88rem; }
+.cross-between { display: flex; gap: 8px 13px; align-items: center; flex-wrap: wrap; justify-content: space-between; min-width: 0; }
+.cross-between > .field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cross-between > .field select { width: auto; max-width: 100%; }
+.cross-sides, .cross-pair, .cross-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cross-side, .cross-block { border: 1px solid var(--line); border-radius: var(--radius); background: var(--sheet); padding: 14px; align-content: start; }
+.cross-side h4 { color: var(--accent); }
+.cross-side .field select { min-height: 38px; background-color: white; }
+.cross-features { display: grid; gap: 6px; min-width: 0; font-size: .89rem; }
+.cross-features .field-pills { max-height: 9.4rem; }
+.cross-rule, .cross-panel [data-cross-result] { border-top: 1px solid var(--line); padding-top: 15px; }
+.cross-settings, .cross-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cross-advice { padding: 9px 12px; color: var(--ink); font-size: .9rem; border-left: 3px solid var(--coral); background: var(--fog); }
+.cross-help { color: var(--muted); font-size: .88rem; }
+.cross-help summary { color: var(--accent); font-weight: 650; }
+.cross-help p { margin-top: 7px; }
+.cross-source .cross-status { font-weight: 620; scroll-margin-top: 15px; }
+.cross-kpis > div { padding: 12px 14px; border-radius: var(--radius); background: var(--fog); }
+.cross-kpis > div:first-child { background: var(--mint); }
+.cross-kpis span, .cross-kpis small { display: block; color: var(--muted); font-size: .86rem; }
+.cross-kpis strong { display: block; margin: 3px 0; font-size: clamp(1.32rem, 2vw, 1.65rem); line-height: 1.3; }
+.cross-distribution { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; }
+.cross-distribution > div { display: grid; gap: 3px; align-content: end; color: var(--muted); font-size: .84rem; min-width: 0; }
+.cross-distribution strong { color: var(--ink); font-size: 1rem; }
+.cross-distribution progress { width: 100%; height: .68rem; accent-color: var(--accent); }
+.cross-panel .table-scroll { min-width: 0; background: var(--sheet); }
+.cross-panel .data-table th, .cross-panel .data-table td { padding: 8px 10px; }
+.cross-panel [data-cross-preview] { border: 1px solid var(--line); border-radius: var(--radius); }
+.cross-panel [data-cross-preview] td:last-child { white-space: normal; min-width: 7rem; }
+.cross-panel [data-cross-estimate-result] { flex: 1 1 18rem; }
+@media (max-width: 920px) {
+  .cross-sides, .cross-detail { grid-template-columns: minmax(0, 1fr); }
+  .cross-settings, .cross-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 650px) {
+  .cross-guide { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cross-guide > div { padding: 0; }
+  .cross-guide > div + div { border-left: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+  .cross-side, .cross-block, .cross-kpis > div { padding: 10px; }
+  .cross-pair, .cross-settings, .cross-kpis { gap: 9px; }
+  .cross-source .actions { gap: 7px; }
+  .cross-panel .data-table th, .cross-panel .data-table td { padding: 7px 8px; }
+}
+@media (max-width: 365px) {
+  .cross-pair, .cross-settings { grid-template-columns: minmax(0, 1fr); }
+  .cross-distribution { gap: 5px; }
+}

@@ -17,6 +17,8 @@
   const idPattern = /^(sample[_ -]?id|record[_ -]?id|pair[_ -]?id|id|样本编号|样本ID|编号|样本)$/i;
   const identifier = (value) => idPattern.test(value) ||
     /(?:^|[_ .-])(?:id|key|code|uuid|guid|identifier)$/i.test(value) || /(?:Id|ID|UUID|编号|证件号|标识符?)$/.test(value);
+  const potentialLeak = value => /(?:^|[_ .-])(?:label|outcome|ground[_ .-]?truth|future|post[_ .-]?event|target)(?:$|[_ .-])|标签|事后|未来|真实结果/i.test(value) ||
+    /^(?:source_row|candidate_count|delta_s)$/i.test(value);
   const measure = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
   const html = (value) => String(value ?? "").replace(/[&<>"']/g, (symbol) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -99,16 +101,17 @@
     const numeric = columns.flatMap((name, index) =>
       !identifier(name) && !pathTail.test(name) && !timeTail.test(name) && !captionTail.test(name) && /\S/.test(name) &&
       table.rows.some((row) => scalar(row[index]) !== null) ? [index] : []);
-    const path = {}, time = {}, caption = {};
+    const path = {}, time = {}, caption = {}, declared = {};
     for (const type of types) {
       const matches = columns.flatMap((name, index) => prefixes[type].test(name) ? [index] : []);
+      declared[type] = matches.some(i => !identifier(columns[i]) && !potentialLeak(columns[i]));
       path[type] = matches.find((index) => pathTail.test(columns[index]));
       time[type] = matches.find((index) => timeTail.test(columns[index]));
       caption[type] = matches.find((index) => captionTail.test(columns[index]) && !pathTail.test(columns[index]));
-      features[type] = matches.filter((index) => numeric.includes(index)).slice(0, 32);
+      features[type] = matches.filter((index) => numeric.includes(index) && !potentialLeak(columns[index])).slice(0, 32);
     }
     if (caption.text === undefined) caption.text = columns.findIndex((name) => /^(caption|text|transcript|文本|描述|内容)$/i.test(name));
-    return { columns, features, path, time, caption, numeric, id: columns.findIndex((name) => idPattern.test(name)) };
+    return { columns, features, path, time, caption, numeric, declared, id: columns.findIndex((name) => idPattern.test(name)) };
   }
 
   function makeLookup(assets, getter) {
@@ -120,6 +123,19 @@
       entries.get(key).push(asset);
     }
     return entries;
+  }
+
+  function pairedManifest(dataset) {
+    const { table, assets = [] } = dataset;
+    if (!table) return null;
+    const columns = table.columns;
+    const attached = assets.some(x => x.table === table && x.pairedSources?.length === 2);
+    const exported = ["source_row", "target_row", "target_use_count", "match_status", "review_reason"]
+      .every(key => columns.includes(key));
+    if (!attached && !exported) return null;
+    const ordered = [...new Set(columns.map(key => key.match(/^([a-z]+)_f\d+$/i)?.[1]?.toLowerCase())
+      .filter(type => types.includes(type)))];
+    return { ordered, uses: columns.indexOf("target_use_count"), review: columns.indexOf("review_reason") };
   }
 
   function associate(dataset, config = {}) {
@@ -135,6 +151,7 @@
     const assetsSeen = new Set(), issues = { duplicate: 0, unresolved: 0, ambiguous: 0 };
     const keys = new Set(), samples = [];
     const hasTable = table && config.pair !== "filename";
+    const joined = hasTable && pairedManifest(dataset);
     const rows = hasTable ? table.rows : [...byStem.keys()].map((name) => [name]);
     const id = hasTable ? config.id ?? fields.id : 0;
     for (const [index, row] of rows.entries()) {
@@ -172,7 +189,7 @@
         const metadataText = asset?.type === "text" ? (asset.text || "") : "";
         const assetPath = asset?.sourcePath || asset?.name || "";
         modal[type] = { asset, caption, time: Number.isFinite(timeAligned) ? timeAligned : null, vector: valid,
-          unresolved: Boolean(ref && matches.length !== 1),
+          ambiguous: matches.length > 1, unresolved: Boolean(ref && matches.length !== 1),
           tableEmbedding: indexes.length ? valid : null,
           present: Boolean(asset || caption || (indexes.length && vector.some(Number.isFinite))),
           sensitive: redact(caption) !== caption || redact(metadataText) !== metadataText || redact(ref) !== ref || redact(assetPath) !== assetPath };
@@ -181,9 +198,15 @@
       const metadataSensitive = hasTable && safeRecord.some((value, i) => value !== String(row[i] ?? ""));
       const marked = hasTable && fields.columns.some((name, i) => /^(privacy|needs_redaction|pii|敏感标记|需脱敏|需复核)$/i.test(name) &&
         /^(true|yes|1|是|需处理)$/i.test(String(row[i] || "").trim()));
-      samples.push({ key, identity, index, modal, safeRecord, contact: metadataSensitive || marked || types.some((type) => modal[type].sensitive) });
+      const joinIssues = [];
+      if (joined) {
+        if (scalar(row[joined.uses]) > 1) joinIssues.push("跨表目标行被复用");
+        if (/(?:来源|目标)(?:重复键|缺样本键)/.test(row[joined.review])) joinIssues.push("跨表原始键重复或为空");
+      }
+      samples.push({ key, identity, index, modal, safeRecord, joinIssues, missingKey: Boolean(hasTable && id >= 0 && !sourceKey),
+        contact: metadataSensitive || marked || types.some((type) => modal[type].sensitive) });
     }
-    return { samples, fields, unused: media.length - assetsSeen.size, ...issues };
+    return { samples, fields, joined: Boolean(joined), unused: media.length - assetsSeen.size, ...issues };
   }
 
   function statistics(vectors) {
@@ -306,7 +329,7 @@
         duplicated++;
         continue;
       }
-      if (excluded.has(sample.index)) {
+      if (excluded.has(sample.index) || sample.joinIssues.length) {
         qualityExcluded++;
         continue;
       }
@@ -400,7 +423,7 @@
       const distance = Number.isFinite(delta) ? delta : null;
       const timeTolerance = (config.tolerance ?? .4) + Number.EPSILON * Math.max(1, Math.abs(a.time), Math.abs(b.time));
       const timeAligned = distance === null ? null : distance <= timeTolerance;
-      const pairIssues = [];
+      const pairIssues = sample.joinIssues.slice();
       if (counts.get(sample.identity) > 1) pairIssues.push("重复样本键");
       if (a.unresolved || b.unresolved) pairIssues.push("文件引用未解析");
       if (timeAligned === false) pairIssues.push("配对时间超差");
@@ -541,9 +564,10 @@
     const options = (list) => list.map(([key, label]) => '<option value="' + key + '">' + label + "</option>").join("");
     const modalityOptions = options(Object.entries(names));
     host.innerHTML = [
-      '<div class="modal-workbench"><section class="modal-subsection"><h3>配对概览</h3><p class="modal-method">清单按样本键和各模态文件路径配对。也可使用同名文件，如 001.png、001.wav 和 001.txt。</p>',
-      '<div class="modal-coverage" data-mm-coverage></div><div class="table-scroll" data-mm-overview tabindex="0"></div></section>',
-      '<section class="modal-subsection"><h3>对齐、缺失补偿与隐私一致性</h3><div class="modal-grid">',
+      '<div class="modal-workbench"><section class="modal-subsection"><section data-mm-study></section>',
+      '<details class="mm-file-preview"><summary>查看原始文件关联与隐私标记</summary><p class="modal-method">清单按样本键和各模态文件路径配对。也可使用同名文件，如 001.png、001.wav 和 001.txt。</p>',
+      '<div class="modal-coverage" data-mm-coverage></div><div class="table-scroll" data-mm-overview tabindex="0"></div></details>',
+      '<h3>生成双路对齐与补偿清单</h3><p class="modal-method">沿用上方选定的两路数据和配对设置。可在这里单独选择一种补偿方法，生成每行的处理结果。</p><div class="modal-grid">',
       '<label class="field">配对方式<select data-mm-pair><option value="manifest">清单优先</option><option value="filename">按文件名</option></select></label>',
       '<label class="field">样本键<select data-mm-id></select></label>',
       '<label class="field">来源模态<select data-mm-a>' + modalityOptions + "</select></label>",
@@ -551,13 +575,13 @@
       '<label class="field">语义比较<select data-mm-semantic><option value="lexical">配对描述 · TF-IDF</option><option value="embedding">同空间嵌入 · 余弦</option></select></label>',
       '<label class="field">缺失策略<select data-mm-strategy><option value="ridge">岭回归 · 共享特征补偿</option>',
       '<option value="rbf">非线性补偿 · 高斯径向基回归</option><option value="attention">提示 / 注意力加权</option><option value="mask">仅标记与掩码融合</option></select></label>',
-      '<label class="field">时间容差（秒）<input type="number" data-mm-tolerance min="0" step=".05" value=".4"></label>',
+      '<label class="field">时间容差（秒）<input type="number" data-mm-tolerance min="0" step=".05" value="0.4"></label>',
       '<label class="field">目标时间偏移（秒）<input type="number" data-mm-offset step=".05" value="0"></label>',
       '<label class="field">配对核验<select data-mm-quality><option value="observe">标记待复核</option>' +
       '<option value="exclude-invalid">隔离重复、坏引用和时间超差</option><option value="require-time">同时要求已配对样本有双侧时标</option></select></label>',
       '<label class="field">补偿特征建议权重<input type="number" data-mm-weight min="0" max="1" step=".01" value=".25"></label>',
       '<label class="field">隐私一致性<select data-mm-privacy><option value="alias">统一样本代号并掩码</option><option value="mask">保留掩码后的样本键</option></select></label></div>',
-      '<details><summary>输入特征与补偿模型参数</summary><div class="modal-grid">',
+      '<details><summary>双路补偿模型参数</summary><div class="modal-grid">',
       '<label class="field">来源特征列<select data-mm-feature-a multiple></select></label>',
       '<label class="field">目标特征列<select data-mm-feature-b multiple></select></label>',
       '<label class="field">岭回归正则<input type="number" data-mm-ridge min=".00001" step=".01" value=".02"></label>',
@@ -595,6 +619,15 @@
       return { a, b, pair: find("pair").value, id: +find("id").value, privacy: find("privacy").value, features };
     }
 
+    const study = root.DataBeautyMultimodalStudy?.mount(find("study"), {
+      find, download, saveTable, onDiagnostic, onRun,
+      readConfig() {
+        const cfg = pairingConfig();
+        return { ...cfg, pairQuality: find("quality").value, tolerance: find("tolerance").valueAsNumber,
+          offsets: { [cfg.b]: find("offset").valueAsNumber } };
+      }
+    });
+
     function config() {
       const pairing = pairingConfig();
       if (Object.values(pairing.features).some((columns) => columns.length > 32)) throw new Error("请为每个模态选择不超过 32 个特征。");
@@ -624,6 +657,7 @@
     function overview() {
       const cfg = pairingConfig();
       const base = associate(dataset, cfg);
+      study?.setDataset(dataset, base);
       const keys = sampleKeys(base.samples, cfg.privacy);
       const total = base.samples.length;
       find("coverage").innerHTML = types.map((type) => {
@@ -644,6 +678,7 @@
       clearResult();
       find("run").disabled = !next;
       if (!next) {
+        study?.setDataset(null);
         find("coverage").replaceChildren();
         find("overview").replaceChildren();
         find("status").replaceChildren();
@@ -655,7 +690,13 @@
       for (const key of ["feature-a", "feature-b"]) find(key).replaceChildren(...fields.numeric.map((index) => new Option(fields.columns[index], index)));
       const detected = types.filter((type) => fields.features[type].length || fields.caption[type] >= 0 ||
         next.assets.some((asset) => asset.type === type));
-      const pair = ["image", "audio"].every((type) => detected.includes(type)) ? ["image", "audio"] : detected;
+      const paired = pairedManifest(next);
+      if (paired) {
+        find("offset").value = "0";
+        find("pair").value = "manifest";
+      }
+      const pair = paired?.ordered.length >= 2 ? paired.ordered :
+        ["image", "audio"].every((type) => detected.includes(type)) ? ["image", "audio"] : detected;
       find("a").value = pair[0] || "signal";
       find("b").value = pair[1] || (pair[0] === "audio" ? "image" : "audio");
       overview();
@@ -738,6 +779,6 @@
     return { setDataset };
   }
 
-  root.DataBeautyMultimodalWorkbench = { mount, analyze, associate, fitRidge, describeFields, redact, evidence, outputTable, exportManifest };
+  root.DataBeautyMultimodalWorkbench = { mount, analyze, associate, fitRidge, fitRadial, fitDonors, cosine, names, describeFields, potentialLeak, redact, evidence, outputTable, exportManifest };
   if (typeof module === "object" && module.exports) module.exports = root.DataBeautyMultimodalWorkbench;
 })(globalThis);

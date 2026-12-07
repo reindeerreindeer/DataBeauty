@@ -58,7 +58,7 @@
     return keys.includes(unique[0]) ? unique[0] : "table";
   }
 
-  function mount(host, { download, downloadZip, saveTable, onDiagnostic, onRecord, onRun, openReport, openDashboard, loadExample }) {
+  function mount(host, { download, downloadZip, saveTable, onDiagnostic, onRecord, onRun, onSelect, openReport, openDashboard, loadExample }) {
     host.innerHTML = '<div class="dataset-tabs" role="tablist" aria-label="数据类型"></div>';
     const tabs = host.firstElementChild;
     const views = new Map();
@@ -81,24 +81,40 @@
       view.setAttribute("role", "tabpanel");
       view.setAttribute("aria-labelledby", tab.id);
       const demoLabel = family === "time" ? "导入温度断采示例" : family === "table" ? "导入示例" : "载入" + config.label + "示例";
+      const [question, task] = root.DataBeautyWorkflow.starts[family];
       view.innerHTML = [
         '<header class="dataset-view-controls">',
+        '<div class="dataset-empty" data-dataset-empty><h3>' + question + '</h3><p>' + task + '</p></div>',
         '<label class="field"><span>数据集</span><select data-dataset-source></select></label>',
         '<div class="actions">',
         family === "table" ? '<label class="field dataset-example-choice">示例类型<select data-dataset-example-choice>' +
           '<option value="table">订单与履约</option><option value="corpus">XZ 压缩语料</option>' +
           '<option value="regmix">语料配比与损失</option></select></label>' : "",
         '<button type="button" class="button secondary small" data-dataset-example>' + demoLabel + '</button>',
-        '<button type="button" class="button ghost small" data-dataset-report>生成诊断报告</button>',
         family === "time" ? '<button type="button" class="button ghost small" data-dataset-play>在大屏播放</button>' : "",
         '</div></header>',
-        '<div class="dataset-empty" data-dataset-empty><p>从左侧导入' + config.label + '数据，或载入示例查看分析与处理步骤。</p></div>',
+        '<div class="workflow-links" data-start-links><span>多份数据</span><a href="#cross-source">按编号或时间配对两张表</a>',
+        '<a href="#media">同步音视频与字幕</a>',
+        family === "multimodal" ? '<a href="#experiment">比较分类与蒸馏</a>' : '<button type="button" data-go-modal>检查图、声、文配对</button>',
+        '</div>',
+        '<nav class="workflow-steps" aria-label="' + config.label + '操作步骤" hidden>',
+        '<button type="button" data-stage="overview">样本概览</button>',
+        '<button type="button" data-stage="settings">配置处理</button>',
+        '<button type="button" data-stage="result" disabled>核对结果</button>',
+        '<button type="button" data-dataset-report>生成诊断报告</button></nav>',
+        '<div class="workflow-guide" data-guide hidden><div><div class="guide-lead"><span data-guide-method></span><strong data-guide-title></strong></div>',
+        '<details><summary>查看判断依据与注意事项</summary><p data-guide-basis></p>',
+        family === "text" || family === "image" ? '<p>概览来自本地统计。选用模型时，可查阅<a href="./models/MODELS.html" target="_blank" rel="noopener">训练数据与模型适用范围</a>。</p>' : "",
+        '</details></div>',
+        '<button type="button" class="button small secondary" data-guide-apply hidden></button>',
+        '<a href="#cross-source" data-guide-join hidden>两张表分别存放？去配对</a></div>',
         '<div data-dataset-lab class="dataset-lab"></div>'
       ].join("");
       host.append(view);
       const state = { tab, view, select: view.querySelector("select"), dataset: null, signature: null };
       const lab = view.querySelector("[data-dataset-lab]");
       state.lab = lab;
+      state.navigator = root.DataBeautyWorkflow.mount(view, family, plan => state.workbench?.configure?.(plan));
       if (family === "table" || family === "time") {
         state.indexedLab = document.createElement("div");
         state.indexedLab.className = "dataset-lab";
@@ -122,7 +138,14 @@
       if (!state.workbench) lab.textContent = "数据处理组件加载失败，请刷新页面。";
       views.set(family, state);
       tab.addEventListener("click", () => selectFamily(family));
-      state.select.addEventListener("change", () => display(family, state.select.value));
+      view.querySelector("[data-go-modal]")?.addEventListener("click", () => {
+        selectFamily("multimodal");
+        views.get("multimodal").tab.focus({ preventScroll: true });
+      });
+      state.select.addEventListener("change", () => {
+        display(family, state.select.value);
+        onSelect?.(state.dataset);
+      });
       const demo = view.querySelector("[data-dataset-example]");
       demo.addEventListener("click", async () => {
         demo.disabled = true;
@@ -130,7 +153,10 @@
         finally { demo.disabled = false; }
       });
       view.querySelector("[data-dataset-report]").addEventListener("click", () => {
-        if (state.dataset) openReport(state.dataset.assets.map((asset) => asset.id));
+        if (!state.dataset) return;
+        const evidence = state.workbench?.getReportEvidence?.();
+        if (evidence) onDiagnostic?.(state.dataset, evidence);
+        openReport(state.dataset.assets.map((asset) => asset.id));
       });
       view.querySelector("[data-dataset-play]")?.addEventListener("click", () => {
         if (state.dataset) openDashboard(state.dataset.id);
@@ -145,13 +171,18 @@
       state.select.replaceChildren(...(datasets.length ? datasets.map((entry) => new Option(entry.name, entry.id)) : [new Option("尚无数据", "")]));
       state.select.value = selected?.id || "";
       state.select.disabled = !datasets.length;
+      state.select.parentElement.hidden = !selected;
       state.dataset = selected;
       const indexed = selected?.assets[0]?.indexed;
       state.view.querySelector("[data-dataset-report]").disabled = !selected;
       const play = state.view.querySelector("[data-dataset-play]");
-      if (play) play.hidden = Boolean(indexed);
+      if (play) play.hidden = !selected || Boolean(indexed);
       if (play) play.disabled = !selected || Boolean(indexed);
       state.view.querySelector("[data-dataset-empty]").hidden = Boolean(selected);
+      state.view.querySelector("[data-start-links]").hidden = Boolean(selected);
+      state.view.classList.toggle("has-dataset", Boolean(selected));
+      state.view.querySelector("[data-guide-join]").hidden = family !== "multimodal" &&
+        !(family === "table" && sources.filter(asset => asset.type === "table").length >= 2);
       state.lab.hidden = !selected || Boolean(indexed);
       if (state.indexedLab) state.indexedLab.hidden = !indexed;
       const signature = selected ? selected.id + "|" + selected.assets.map((asset) => asset.id).join("|") : null;
@@ -159,6 +190,7 @@
         state.signature = signature;
         state.workbench?.setDataset(indexed ? null : selected);
         state.indexedView?.setDataset(indexed ? selected.assets[0] : null);
+        state.navigator.setDataset(selected, indexed ? state.indexedLab : state.lab);
       }
     }
 
@@ -167,16 +199,21 @@
       current = family;
       for (const [key, state] of views) {
         const selected = key === family;
+        if (!state.view.hidden && !selected) {
+          for (const media of state.view.querySelectorAll("audio,video")) media.pause();
+        }
         state.tab.setAttribute("aria-selected", String(selected));
         state.tab.tabIndex = selected ? 0 : -1;
         state.view.hidden = !selected;
         if (!selected && state.dataset?.assets[0]?.indexed) {
           state.indexedView?.setDataset(null);
+          state.navigator.setDataset(null);
           state.dataset = null;
           state.signature = null;
         }
       }
       display(family, preferred);
+      onSelect?.(views.get(family).dataset);
     }
 
     tabs.addEventListener("keydown", (event) => {

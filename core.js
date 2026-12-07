@@ -1,7 +1,6 @@
 (function exposeCore(global) {
   'use strict';
 
-  const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
   const ISO_TIME = /^(\d{4}-\d{2}-(\d{2}))(?:[Tt ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?([Zz]|[+-]\d{2}:?\d{2})?)?$/;
   const MISSING_NUMERIC_TEXT = /^(?:na|n\/a|nan|null|<na>)$/i;
   const IMPUTATION_METHODS = ['none', 'linear', 'forward', 'median'];
@@ -102,10 +101,16 @@
     }).join(',')).join('\r\n');
   }
 
+  // This function is also serialized into the local indexing worker. Keep it self-contained.
   function toNumber(value) {
     if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'string' || !DECIMAL.test(value.trim())) return null;
-    const number = Number(value);
+    if (typeof value !== 'string') return null;
+    let text = value.trim();
+    if (text.includes(',')) {
+      if (!/^[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(text)) return null;
+      text = text.replace(/,/g, '');
+    } else if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+    const number = Number(text);
     return Number.isFinite(number) ? number : null;
   }
 
@@ -152,6 +157,11 @@
     return Number.isInteger(index) && index >= 0 && index < table.columns.length;
   }
 
+  function isProfileMissing(value, type) {
+    const text = String(value ?? '').trim();
+    return !text || ((type === 'number' || type === 'time') && MISSING_NUMERIC_TEXT.test(text));
+  }
+
   function profileTable(table) {
     validateTable(table);
     const seenRows = new Set();
@@ -179,7 +189,7 @@
       };
       if (!values.length) return stats;
 
-      const known = values.filter(value => !MISSING_NUMERIC_TEXT.test(value.trim()));
+      const known = values.filter(value => !isProfileMissing(value, 'number'));
       if (!known.length) return stats;
       const numeric = known.map(toNumber);
       if (numeric.some(value => value === null)) {
@@ -196,7 +206,9 @@
       const margin = 1.5 * (q3 - q1);
       stats.type = 'number';
       stats.missing = table.rows.length - known.length;
-      stats.unique = new Set(known).size;
+      const grouped = known.reduce((count, text) => count + Number(text.includes(',')), 0);
+      if (grouped) stats.groupedNumbers = grouped;
+      stats.unique = grouped ? new Set(numeric).size : new Set(known).size;
       stats.min = numeric[0];
       stats.max = numeric[numeric.length - 1];
       stats.median = quantile(numeric, 0.5);
@@ -1025,6 +1037,7 @@
     stringifyCsv,
     toNumber,
     toTime,
+    isProfileMissing,
     profileTable,
     prepareSeries,
     evaluateModalExperiment,

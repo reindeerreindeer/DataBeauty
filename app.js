@@ -243,6 +243,7 @@
   }
 
   function selectImports(entries) {
+    $("asset-search").value = "";
     const firstTable = entries.find((entry) => entry.type === "table");
     state.activeAsset = (firstTable || entries[0])?.id || state.activeAsset;
     const newTracks = Object.fromEntries(
@@ -349,6 +350,9 @@
   function renderAssetLists(trackOverrides = {}) {
     const box = $("asset-list");
     $("asset-count").textContent = String(state.assets.length);
+    document.querySelector("[data-open-project]").hidden = !state.assets.length;
+    $("media").querySelector(".media-panel").hidden = !state.assets.some(asset => asset.type !== "indexed-table");
+    $("experiment").querySelector(".experiment-panel").hidden = !state.assets.some(asset => asset.type === "table");
     box.classList.toggle("has-files", state.assets.length > 0);
     const groups = new Map();
     for (const asset of state.assets) {
@@ -363,6 +367,7 @@
         '<h4 class="asset-group-title">' + html(group.label) + "</h4>";
       return '<section class="asset-group">' + heading + group.assets.map(assetRow).join("") + "</section>";
     }).join("") : '<p class="empty-note">尚未导入数据</p>';
+    filterAssets();
 
     const tables = state.assets.filter((asset) => asset.type === "table");
     const tableOptions = tables.map((asset) => ({ label: asset.name, value: asset.id }));
@@ -371,6 +376,7 @@
     dashboard.setSources(tables);
     explorer.setSources(tables);
     studio.setSources(state.assets);
+    crossSource?.setAssets(state.assets);
     corpus.setSources(state.assets);
     regmix.setSources(state.assets);
     reportTool?.setSources(state.assets);
@@ -385,7 +391,7 @@
 
   function assetRow(asset) {
     const label = asset.corpus ? asset.file.name : asset.name;
-    const rows = asset.indexed?.summary.rowCount ?? asset.corpus?.profile.rows;
+    const rows = asset.indexed?.summary.rowCount ?? asset.corpus?.profile.rows ?? asset.table?.rows.length;
     const details = [asset.corpus ? "语料" : typeNames[asset.type], readableSize(asset.size),
       rows != null ? integer.format(rows) + " 条" : ""].filter(Boolean).join(" · ");
     const relativePath = asset.sourcePath && asset.sourcePath !== label ? asset.sourcePath : "";
@@ -396,6 +402,25 @@
       '<span class="asset-meta"><strong>' + html(label) + '</strong><span>' + html(details) + "</span>" +
       (relativePath ? '<small>' + html(relativePath) + '</small>' : "") + "</span></button>" +
       '<button type="button" class="asset-remove" data-remove-asset="' + asset.id + '" aria-label="移除 ' + html(label) + '" title="移除">×</button></div>';
+  }
+
+  function filterAssets() {
+    const search = $("asset-search");
+    search.parentElement.hidden = state.assets.length < 5;
+    if (search.parentElement.hidden) search.value = "";
+    const query = search.value.trim().toLowerCase();
+    let visible = 0;
+    for (const group of $("asset-list").querySelectorAll(".asset-group")) {
+      const heading = group.querySelector("h4")?.textContent.toLowerCase() || "";
+      const before = visible;
+      for (const row of group.querySelectorAll(".asset-item")) {
+        row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
+        if (!row.hidden) visible++;
+      }
+      group.hidden = visible === before;
+    }
+    $("asset-search-info").hidden = !query;
+    $("asset-search-info").textContent = visible ? "找到 " + visible + " 个文件" : "未找到文件，试试其他关键词。";
   }
 
   function markAsset(id) {
@@ -1121,10 +1146,16 @@
       $("dataset-view-" + family).scrollIntoView({ block: "start", behavior: "smooth" });
     }
   });
-  function openReport(ids) {
-    reportTool?.selectSources(ids);
-    $("reports").scrollIntoView({ block: "start", behavior: "smooth" });
-    reportTool?.generateReport();
+  async function openReport(ids) {
+    const sources = ids.flatMap(id => [id, ...(assetById(id)?.pairedSources || [])]);
+    reportTool?.selectSources([...new Set(sources)]);
+    $("reports").scrollIntoView({ block: "start" });
+    await reportTool?.generateReport();
+    if (!$("report-preview").hidden) {
+      $("report-tools").querySelector(".report-actions").scrollIntoView({ block: "start" });
+      $("report-preview").setAttribute("tabindex", "-1");
+      $("report-preview").focus({ preventScroll: true });
+    }
   }
 
   function recordStep(step) {
@@ -1325,6 +1356,12 @@
   });
   const studio = globalThis.DataBeautyDatasetStudio.mount($("dataset-workbench"), {
     download,
+    onSelect(dataset) {
+      if (!dataset?.assets.length) return;
+      const selected = dataset.assets.find(item => item.id === state.activeAsset) || dataset.assets[0];
+      if (selected.id !== state.activeAsset) markAsset(selected.id);
+      if (!selected.corpus) corpus.hide();
+    },
     downloadZip: async (name, items) => download(await DatasetInput.makeZip(items), name),
     saveTable: saveDatasetTable,
     onDiagnostic: (dataset, evidence) => reportTool?.addEvidence(dataset, evidence),
@@ -1341,6 +1378,44 @@
     },
     loadExample: loadDatasetExample
   });
+  const crossSource = globalThis.DataBeautyCrossSource?.mount?.($("cross-source"), {
+    download, openReport,
+    onExample() {
+      const items = globalThis.DataBeautyCrossSource.examples().map((item, index) => {
+        const demoKey = "join-" + index;
+        return state.assets.find(asset => asset.demoKey === demoKey) ||
+          addAsset({ ...item, type: "table", demoKey, batchId: "demo-pair", batchName: "跨表配对 · 合成示例" });
+      });
+      selectImports(items);
+      return { leftId: items[0].id, rightId: items[1].id };
+    },
+    saveTable(name, table, sourceIds) {
+      const entry = addDatasetTable(name, table, sourceIds[0]);
+      entry.pairedSources = [...sourceIds];
+      selectImports([entry]);
+      corpus.hide();
+      studio.selectFamily("multimodal", entry.id);
+      $("workspace").scrollIntoView({ block: "start" });
+      return entry;
+    },
+    onDiagnostic(assets, evidence) {
+      reportTool?.addEvidence({ id: assets.map(asset => asset.id).join("-"), family: "cross-source", assets }, evidence);
+    },
+    onRun(assets, run) { projectPanel?.offer({ ...run, kind: "multimodal", assets }); }
+  });
+  $("asset-search").addEventListener("input", filterAssets);
+  document.querySelector("[data-open-project]").addEventListener("click", () => {
+    $("project-workbench").open = true;
+    $("project-workbench").scrollIntoView({ block: "start" });
+    $("project-workbench").querySelector("summary")?.focus({ preventScroll: true });
+  });
+  document.querySelector("[data-paired-workbench]").addEventListener("click", () => {
+    corpus.hide();
+    studio.selectFamily("multimodal");
+    $("dataset-workbench").scrollIntoView({ block: "start" });
+    $("dataset-tab-multimodal").focus({ preventScroll: true });
+  });
+  globalThis.DataBeautyWorkflow?.trackNavigation(document);
   renderAssetLists();
   setTable("");
   setModelTable("");
