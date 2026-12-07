@@ -1,0 +1,192 @@
+/* Keep navigation, explanations and data in the same reading order. */
+.main-nav .nav-dashboard:not([aria-current]):not(:hover):not(:focus-visible) {
+  background: transparent;
+  border-color: transparent;
+  color: #385477;
+}
+.main-nav a[aria-current="location"] { background: #deebfa; color: #234f83; }
+.hero {
+  margin-top: 22px;
+  min-height: clamp(298px, 23.5vw, 340px);
+  padding: clamp(26px, 3vw, 43px) clamp(26px, 3.9vw, 58px);
+  background-position: center, center 59%;
+}
+.hero h1 { font-size: clamp(2.5rem, 3.8vw, 3.65rem); letter-spacing: -.035em; }
+.hero h1 span { margin: 0; padding: 0; }
+.hero-copy > p:not(.import-status) { margin-top: 13px; font-size: 1.03rem; max-width: 36rem; }
+.hero-actions { margin-top: 22px; }
+.drop-hint { margin-top: 17px; font-size: .8rem; }
+.drop-hint strong { font-size: .83rem; }
+.hero .import-status:empty { display: none; }
+#workspace { margin-top: 30px; }
+#workspace > .module-heading { align-items: center; margin-bottom: 16px; }
+.dataset-tabs {
+  padding: 5px;
+  gap: 3px;
+  border: 1px solid #becfe4;
+  border-radius: 10px;
+  background: #f5f9ff;
+  margin-bottom: 12px;
+}
+.dataset-tabs button { min-height: 43px; background: transparent; border-color: transparent; border-radius: 6px; }
+.dataset-tabs button[aria-selected="true"] { background: #365f94; border-color: #365f94; }
+.dataset-tabs button:not([aria-selected="true"]):hover { background: #e2edfb; border-color: #d2e2f6; }
+.dataset-view-controls { align-items: end; padding: 13px 18px; gap: 12px; background: #f1f6fd; }
+.dataset-view:not(.has-dataset) .dataset-view-controls { align-items: center; background: #fafdff; padding: 24px 20px; }
+.dataset-view-controls > .field { min-width: 0; }
+.dataset-view-controls select { max-width: 100%; min-width: 0; }
+.dataset-view-controls .actions { gap: 8px; }
+.dataset-lab > .dbt-workbench { padding: 17px; }
+.dataset-lab .parameter-search > label { white-space: nowrap; }
+.dataset-lab .parameter-search > label input[type=search] { width: min(15rem, 50vw); }
+.dataset-lab .dbt-processing > .parameter-tools { margin: 0; }
+.dataset-empty { gap: 7px; padding: 0; }
+.dataset-empty h3 { font-size: 1.1rem; color: #214468; }
+.dataset-empty p { max-width: 36em; font-size: .92rem; line-height: 1.68; }
+.workflow-links, .advanced-routes {
+  display: flex;
+  gap: 8px 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  color: #58728f;
+  font-size: .87rem;
+}
+.workflow-links button, .advanced-routes button { background: none; border: 0; padding: 0; }
+.workflow-links :is(a, button), .advanced-routes :is(a, button), [data-guide-join] {
+  color: #27598d;
+  font-size: inherit;
+  line-height: 1.55;
+  text-decoration: underline;
+  text-decoration-color: #acc8e4;
+  text-underline-offset: 4px;
+  font-weight: 600;
+}
+.workflow-links :is(a, button):hover, .advanced-routes :is(a, button):hover, [data-guide-join]:hover { color: #123862; text-decoration-color: currentColor; }
+.advanced-routes { margin: -2px 0 22px; padding: 0; font-size: .94rem; }
+.asset-search { display: block; padding: 10px 10px 3px; }
+.asset-search input { min-width: 0; width: 100%; padding: 7px 9px; border-radius: 6px; background: #fff; border: 1px solid #b1c9e6; color: #203e60; font-size: .84rem; }
+#asset-search-info { padding: 4px 12px; color: #4b6589; font-size: .83rem; }
+.asset-list { max-height: max(120px, min(calc(100vh - 368px), 36rem)); }
+.asset-project {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #f0f6ff;
+  color: #2f5680;
+  font-size: .86rem;
+  font-weight: 650;
+  padding: 10px 13px;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid #c6d7ec;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.asset-project:hover { background: #e1ecf9; }
+.workflow-steps {
+  position: sticky;
+  z-index: 3;
+  top: var(--workflow-top, 77px);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: #f9fbff;
+  border-bottom: 1px solid #c7d9ed;
+  box-shadow: 0 3px 8px #243e6010;
+  counter-reset: step;
+}
+.workflow-steps button {
+  border: 0;
+  background: transparent;
+  padding: 12px 3px;
+  line-height: 1.45;
+  min-height: 46px;
+  font-size: .9rem;
+  color: #244e7e;
+  font-weight: 650;
+}
+.workflow-steps button::before {
+  counter-increment: step;
+  content: counter(step);
+  display: inline-grid;
+  place-items: center;
+  vertical-align: 1px;
+  margin-right: 7px;
+  font-size: .76rem;
+  font-variant-numeric: tabular-nums;
+  color: #315f94;
+  background: #e0ecfb;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+}
+.workflow-steps button:is(:hover, :focus-visible):enabled { background: #e8f1fc; color: #1f4672; }
+.workflow-steps button:disabled { opacity: 1; color: #6a7d94; }
+.workflow-steps button:disabled::before { color: #647991; background: #ecf1f7; }
+.workflow-steps button[aria-current="step"] { box-shadow: inset 0 -2px #527eaf; color: #183f6e; }
+.workflow-steps button[aria-current="step"]::before { color: #fff; background: #365f94; }
+.workflow-steps button:focus-visible { outline-offset: -3px; }
+.workflow-guide {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px 15px;
+  background: #eaf3ff;
+  padding: 14px 18px;
+  border-bottom: 1px solid #c7d9ed;
+  font-size: .89rem;
+  overflow-wrap: anywhere;
+}
+.workflow-guide > div { flex: 1 1 22rem; min-width: 0; }
+.guide-lead { display: flex; align-items: baseline; gap: 10px; }
+.guide-lead > span { color: #396698; font-size: .79rem; white-space: nowrap; }
+.guide-lead strong { color: #193e69; font-size: .96rem; font-variant-numeric: tabular-nums; }
+.workflow-guide summary { cursor: pointer; width: fit-content; margin-top: 5px; font-size: .82rem; color: #325987; }
+.workflow-guide p, .workflow-method { color: #425f80; font-size: .88rem; line-height: 1.75; }
+.workflow-guide p { margin-top: 6px; max-width: 60em; }
+.guide-examples { margin-top: 10px; max-width: 100%; }
+.guide-examples caption { font-size: .83rem; text-align: left; padding: 6px 9px; font-weight: 600; color: #34577d; }
+.guide-examples .guide-field { background: #e0edfc; color: #193e69; font-weight: 600; }
+.workflow-guide:has(details[open]) > div { flex-basis: 100%; }
+.workflow-method { padding: 10px 13px; background: #f5f9ff; border-left: 3px solid #80a4ce; }
+.dataset-view :is(.workflow-guide, .dbt-processing, .dbt-result, .ti-settings, [data-av-form], [data-study-main], .study-nav,
+  [data-ti-results], [data-av-result], [data-study-content], [data-mm-result], [data-i="result"]) { scroll-margin-top: 55px; }
+.dataset-view :focus[tabindex="-1"] { outline: none; }
+.dbt-result [data-change-audit] > summary { color: #27598d; }
+@media (max-width: 1050px) {
+  .dataset-tabs button { min-height: 50px; }
+  .dataset-view-controls { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 860px) {
+  .asset-list { max-height: min(32vh, 16rem); }
+  #workspace-assets .empty-note { padding: 4px 0; }
+  .dataset-tabs button { flex-direction: row; }
+}
+@media (max-width: 680px) {
+  .hero { margin-top: 14px; min-height: 0; padding: 24px 19px; background-position: center, 65% center; }
+  .hero h1 { font-size: clamp(1.8rem, 8.2vw, 2.65rem); }
+  .hero-copy > p:not(.import-status) { font-size: .95rem; margin-top: 10px; }
+  .hero-actions { margin-top: 16px; gap: 7px; }
+  .hero .button { padding-inline: 10px; font-size: .87rem; min-height: 41px; }
+  .drop-hint { margin-top: 13px; }
+  #workspace { margin-top: 24px; }
+  #workspace > .module-heading { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
+  .dataset-tabs { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; padding: 3px; }
+  .dataset-tabs button { padding: 5px 0; flex-direction: column; gap: 1px; }
+  .dataset-tabs strong { font-size: clamp(.73rem, 3.3vw, .87rem); }
+  .dataset-view-controls, .dataset-view:not(.has-dataset) .dataset-view-controls, .workflow-links, .workflow-guide { padding: 13px; }
+  .dataset-lab > .dbt-workbench { padding: 12px; }
+  .dataset-view-controls .actions { gap: 8px; }
+  .dataset-view-controls .button { padding: 6px 9px; }
+  .workflow-steps { top: var(--workflow-top, 61px); }
+  .workflow-steps button { padding: 8px 0; font-size: .78rem; }
+  .workflow-steps button::before { display: none; }
+  .workflow-steps button:last-child { font-size: .74rem; }
+  .workflow-links, .advanced-routes { font-size: .85rem; gap: 9px 16px; }
+  .workflow-links > span { flex-basis: 100%; }
+  .guide-lead { display: block; }
+  .guide-lead > span { margin-right: 6px; }
+}
+@media (max-width: 370px) {
+  .dataset-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .workflow-steps { grid-template-columns: 1fr 1fr 1fr 1.35fr; }
+}

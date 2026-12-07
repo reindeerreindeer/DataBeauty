@@ -1,22 +1,14 @@
 (function exposeIndexedTables(root) {
   "use strict";
 
-  // Everything used by the worker lives in this factory so the same static script
-  // can start a local Blob worker from either HTTPS or a double-clicked index.html.
-  function createEngine() {
+  // Share the exact parser with ordinary imports and charts, including in a Blob worker.
+  const parseNumeric = (root.DataBeautyCore || require("./core.js")).toNumber;
+  function createEngine(number = parseNumeric) {
     const maxChunk = 1024 * 1024;
     const maxRecord = 4 * 1024 * 1024;
     const maxColumns = 4096;
     const maxCheckpoints = 32768;
-    const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
     const iso = /^(\d{4}-\d{2}-(\d{2}))(?:[Tt ](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?([Zz]|[+-]\d{2}:?\d{2})?)?$/;
-
-    function number(value) {
-      const text = String(value ?? "").trim();
-      if (!decimal.test(text)) return null;
-      const numeric = Number(text);
-      return Number.isFinite(numeric) ? numeric : null;
-    }
 
     function date(value) {
       if (typeof value !== "string") return null;
@@ -358,7 +350,7 @@
     };
   }
 
-  const workerSource = "(" + workerMain.toString() + ")((" + createEngine.toString() + ")())";
+  const workerSource = "(" + workerMain.toString() + ")((" + createEngine.toString() + ")(" + parseNumeric.toString() + "))";
   const cancelError = () => new DOMException("任务已取消。", "AbortError");
   function callWorker(method, input, { signal, onProgress } = {}) {
     return new Promise((resolve, reject) => {

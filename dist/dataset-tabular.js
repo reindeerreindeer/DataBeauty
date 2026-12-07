@@ -171,7 +171,6 @@
             text = text.slice(0, -1).trim();
             divisor = 100;
           }
-          if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) text = text.replace(/,/g, "");
         }
         const number = toNumber(text);
         if (number === null) invalid++;
@@ -182,7 +181,7 @@
       details.push(() => [table.columns[index], converted, invalid]);
     }
     const output = editFields(table, transforms);
-    const rule = method === "formatted" ? "识别十进制、千分位及百分数。百分数转换成小数。" : "按十进制数字语法转换。";
+    const rule = method === "formatted" ? "识别十进制、千分位及百分数。百分数转换成小数。" : "识别十进制数和规范的逗号千分位。";
     return { table: output, evidence: report("数值类型转换", [rule, "空白或转换失败的值写为空。"], [],
       [detail(["字段", "转换为数值", "转换失败"], details.map(row => row()))]) };
   }
@@ -860,6 +859,83 @@
     coerce, dedupe, validate, impute, scale, encode, outliers, correlation, balance, discretize, pca, select,
   });
 
+  const operationHelp = {
+    coerce: "先确认计量单位。转换失败的非空值会变为空值，请根据变更清单核对原始写法。",
+    validate: "先用「只核查」定位不符合规则的行。必填检查关注空白，唯一性可用于核对业务主键。",
+    impute: "中位数对极端值较稳健，众数适合类别。保留缺失标记可区分实测和填补。用于预测时，只用训练样本估计填充值。",
+    dedupe: "逐字段比较整行内容，只保留首次出现。相同订单号的两次不同结算仍会保留。",
+    scale: "不同单位的特征参与距离计算前可统一尺度。极端值较多时可试稳健缩放。请在训练集确定缩放参数。",
+    encode: "无序类别可先试独热编码。整数编码会引入顺序，高基数列可能产生大量新字段。",
+    outliers: "按四分位距筛选极端值。先添加标记，核对异常是记录错误还是真实峰值，再决定是否缩尾。",
+    correlation: "至少选两个数值字段。Pearson 检查线性关系，Spearman 检查单调关系。相关性无法证明因果关系。",
+    balance: "先分出测试集，仅调整训练集。对照原始类别占比、少数类召回率和误报，避免只看准确率。",
+    discretize: "等宽分箱便于解释绝对范围，等频分箱使每组样本量更接近。分箱后会损失箱内差异。",
+    pca: "主成分是原特征的线性组合。先处理量纲差异，再检查累计解释方差和各字段载荷。",
+    select: "先移除事后才知道的字段。排序和筛选应在训练集完成，再在独立样本检查效果。"
+  };
+
+  function changeAudit(input, output, config, evidence) {
+    const common = input.columns.every((name, i) => output.columns[i] === name);
+    const sameRows = input.rows.length === output.rows.length;
+    const positional = common && sameRows && ["coerce", "impute", "scale", "validate", "outliers", "discretize"].includes(config.operation);
+    const audit = { positional, changedRows: 0, changedCells: 0, examples: [],
+      added: common ? output.columns.length - input.columns.length : 0,
+      removedRows: Math.max(0, input.rows.length - output.rows.length) };
+    if (!positional) {
+      evidence.findings.push("此操作可能改变行的对应关系或输出字段结构。只对照输入与输出规模，不按相同行号推断单元格变化。");
+      return audit;
+    }
+    const fields = [...new Set(config.columns ?? [])].map(index => ({ index, count: 0, empty: 0, present: 0, examples: [] }));
+    const numeric = config.operation === "impute" && ["median", "mean"].includes(config.method ?? "median");
+    for (let i = 0; i < input.rows.length; i++) {
+      let changed = false;
+      for (const field of fields) {
+        const before = input.rows[i][field.index], after = output.rows[i][field.index];
+        if (before === after || (blank(before) && blank(after))) continue;
+        const wasMissing = config.operation === "impute" || blank(before);
+        const nowMissing = blank(after);
+        if (wasMissing && !nowMissing) field.present++;
+        if (!wasMissing && nowMissing) field.empty++;
+        field.count++;
+        audit.changedCells++;
+        changed = true;
+        if (field.examples.length < 5) field.examples.push(i + 1);
+        if (audit.examples.length < 12) audit.examples.push([i + 1, input.columns[field.index], before, after,
+          wasMissing ? "补入有效值" : nowMissing ? "转为空值" : String(before) === String(after) ? "类型转换" : "值改变"]);
+      }
+      if (changed) audit.changedRows++;
+    }
+    const summary = "本次输入中 " + audit.changedRows + " / " + input.rows.length + " 行发生变化，原有字段共改动 " +
+      audit.changedCells + " 个单元格（含类型转换），新增 " + audit.added + " 列。";
+    evidence.findings.push(summary);
+    if (fields.length) evidence.tables.push(detail(["字段", "变更数", "补入有效值", "转为空值", "本次输入行号（前 5 条）"],
+      fields.map(field => [input.columns[field.index], field.count, field.present, field.empty, field.examples.join("、") || "—"]),
+      "变更核对 · 行号从 1 开始，不含表头"));
+    const lost = fields.reduce((sum, f) => sum + f.empty, 0);
+    if (lost) evidence.suggestions.push("有 " + lost + " 个非空值在本步转为空值。请按所列输入行号核对格式和范围，确认可接受后再用于下一步。");
+    if (numeric && audit.changedRows) {
+      const distributions = fields.filter(f => f.present).map(({ index }) => {
+        const before = numericValues(input.rows, index), after = numericValues(output.rows, index);
+        return [input.columns[index], before.length, after.length, average(before), average(after), deviation(before), deviation(after)];
+      });
+      if (distributions.length) {
+        evidence.tables.push(detail(["字段", "原有效数", "现有效数", "原均值", "现均值", "原标准差", "现标准差"],
+          distributions, "插补前后分布复核 · 仅统计有效数值，标准差按总体计算"));
+        const largest = distributions.reduce((a, b) => (b[2] - b[1] > a[2] - a[1] ? b : a));
+        evidence.assessments = [{ level: "review", title: "核对插补对分布的影响",
+          evidence: "「" + largest[0] + "」有效数从 " + largest[1] + " 增至 " + largest[2] + "，均值从 " +
+            display(largest[3]) + " 变为 " + display(largest[4]) + "，总体标准差从 " + display(largest[5]) + " 变为 " + display(largest[6]) + "。",
+          impact: "插补能增加可计算的记录数，但估计值没有独立的实测信息。分布变窄可能低估波动。",
+          possible: "集中填入同一个" + (config.method === "mean" ? "均值" : "中位数") + "会改变数值的重复频率和分布。",
+          action: "保留原值与缺失标记，按采集批次比较插补比例。建模时应只用训练数据估计填充值。",
+          check: "遮蔽一批已知值，在同一组可评分样本上比较均值和中位数的绝对误差，按组检查偏差。" }];
+      }
+    } else if (config.operation === "impute" && audit.changedRows) {
+      evidence.suggestions.push("插补值来自本次配置，不能当作新增实测。可暂时遮蔽一组已知值，用绝对误差或类别命中率复核。");
+    }
+    return audit;
+  }
+
   function runTable(raw, config = {}) {
     const table = normalizeTable(raw);
     if (!Object.hasOwn(tableOperations, config.operation)) throw new Error("请选择处理操作。");
@@ -869,7 +945,8 @@
     const result = tableOperations[config.operation](table, config);
     result.evidence.findings.unshift("输入 " + table.rows.length + " 行 × " + table.columns.length +
       " 列，输出 " + result.table.rows.length + " 行 × " + result.table.columns.length + " 列。");
-    return { extras: [], ...result, config };
+    const audit = changeAudit(table, result.table, config, result.evidence);
+    return { extras: [], ...result, config, audit };
   }
 
   function timeAggregate(group, method) {
@@ -1263,7 +1340,7 @@
     ["discretize", "离散化分箱"], ["pca", "PCA 降维"], ["select", "特征选择"],
   ];
   const methods = {
-    coerce: [["strict", "十进制数字"], ["formatted", "兼容千分位与百分数"]],
+    coerce: [["strict", "十进制数与千分位"], ["formatted", "同时换算百分数与全角数字"]],
     validate: [["required", "必填"], ["range", "数值范围"], ["allowed", "允许值列表"], ["unique", "唯一性"]],
     impute: [["median", "中位数"], ["mean", "均值"], ["mode", "众数"], ["constant", "指定常量"], ["drop", "删除缺失行"]],
     scale: scaleMethods.slice(1),
@@ -1649,6 +1726,9 @@
     processing.setAttribute("aria-label", isTime ? "时序预处理" : "表格预处理");
     const form = makeElement(document, "form", "dbt-form");
     const selectors = makeElement(document, "div", "dbt-controls dbt-selectors");
+    const methodNote = makeElement(document, "p", "workflow-method");
+    methodNote.setAttribute("aria-live", "polite");
+    if (isTime) methodNote.textContent = "先按设备等字段分组，再确认时钟单位与重复时刻。重采样后先看各组缺口，再决定插补、窗口和分解周期。";
     const userControls = makeElement(document, "div", "dbt-controls");
     const decompositionControls = isTime ? makeElement(document, "fieldset", "dbt-fieldset dbt-decomposition-controls") : null;
     const windowControls = isTime ? makeElement(document, "fieldset", "dbt-fieldset dbt-time-stage-controls") : null;
@@ -1657,7 +1737,7 @@
     const status = makeElement(document, "p", "dbt-status");
     status.setAttribute("role", "status");
     formActions.append(execute, status);
-    form.append(selectors, userControls);
+    form.append(selectors, methodNote, userControls);
     if (isTime) form.append(decompositionControls, windowControls);
     form.append(formActions);
     const resultHost = makeElement(document, "div", "dbt-result");
@@ -1880,6 +1960,7 @@
       userControls.replaceChildren();
       const table = currentInput();
       const op = operation.value;
+      methodNote.textContent = operationHelp[op] || "";
       if (!table) return;
       const stats = profile(table);
       const columns = allFields(table);
@@ -2184,7 +2265,21 @@
           if (result === current) message("已保存到工作区，可以继续处理或在数据大屏使用。");
         }, "primary");
       }
-      if (typeof onDiagnostic === "function") action("将结果加入报告", () => sendEvidence({ ...evidence, stepId: result.stepId }), "ghost");
+      if (!isTime && result.table.rows.length && result.table.columns.length) {
+        action("用结果继续处理", () => {
+          sourceChoice.value = "previous";
+          if (current.config.operation === "coerce") operation.value = "impute";
+          renderTableSettings();
+          if (current.config.operation === "coerce") {
+            for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = current.config.columns.includes(Number(box.value));
+            if (controls.indicators) controls.indicators.checked = true;
+          }
+          message("已选用上一轮输出。请核对本步操作与字段，再运行。");
+          operation.focus({ preventScroll: true });
+          processing.scrollIntoView({ block: "start" });
+        }, "secondary");
+      }
+      if (typeof onDiagnostic === "function") action("将结果加入报告", () => sendEvidence(resultEvidence()), "ghost");
 
       const notes = makeElement(document, "ul", "dbt-findings");
       for (const finding of evidence.findings) notes.append(makeElement(document, "li", null, finding));
@@ -2202,6 +2297,22 @@
 
       head.append(title);
       resultHost.append(head, notes);
+      for (const assessment of evidence.assessments || []) {
+        const review = makeElement(document, "div", "workflow-method");
+        review.append(makeElement(document, "strong", null, assessment.title),
+          makeElement(document, "p", null, assessment.evidence + assessment.impact),
+          makeElement(document, "p", null, "复核方法 · " + assessment.check));
+        resultHost.append(review);
+      }
+      if (result.audit?.examples.length) {
+        const examples = result.audit.examples.map(([row, field, before, after, change]) =>
+          [row, field, blank(before) ? "（空白）" : before, blank(after) ? "（空白）" : after, change]);
+        const audit = detail(["输入行号", "字段", "处理前", "处理后", "变化"], examples,
+          "核对变更样本 · " + (result.history.length > 1 ? "上一轮输出行号" : "原始数据行号") + "（前 12 个变更）");
+        const check = evidenceDetails(audit, audit.title, true);
+        check.dataset.changeAudit = "";
+        resultHost.append(check);
+      }
       if (result.stages) resultHost.append(evidenceDetails(result.stages, result.stages.title, true));
       if (!isTime) {
         const history = detail(["步骤", "输入", "参数", "输出"], result.history.map((step, index) => [
@@ -2220,6 +2331,14 @@
       evidence.tables.forEach((table, index) => {
         if (table !== result.stages) resultHost.append(evidenceDetails(table, table.title ?? evidenceTitles[index]));
       });
+    }
+
+    function resultEvidence() {
+      const evidence = { ...result.evidence, stepId: result.stepId };
+      if (!isTime) evidence.tables = [detail(["步序", "操作", "本步输入", "所用参数", "输出行数"],
+        result.history.map((step, i) => [i + 1, step.title, i ? "上步输出" : "原始数据", step.summary, step.outputRows]),
+        "本次处理路径 · 数值变更以最后一步的输入为基准"), ...evidence.tables];
+      return evidence;
     }
 
     overviewReport.addEventListener("click", () => sendEvidence(sourceEvidence));
@@ -2255,6 +2374,26 @@
     });
 
     return {
+      getReportEvidence() {
+        if (!result || !dataset) return null;
+        return retainEvidence(resultEvidence(), dataset.name);
+      },
+      configure(plan) {
+        if (isTime || !source || !plan || !Object.hasOwn(tableOperations, plan.operation)) return;
+        sourceChoice.value = "source";
+        operation.value = plan.operation;
+        renderTableSettings();
+        if (plan.method && controls.method) {
+          controls.method.value = plan.method;
+          renderTableSettings(true);
+        }
+        if (Number.isInteger(plan.column)) {
+          for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = Number(box.value) === plan.column;
+        }
+        if (controls.indicators) controls.indicators.checked = true;
+        if (controls.action) controls.action.value = "audit";
+        message("已带入原始数据和建议参数，尚未执行。请核对后点击「运行处理」。");
+      },
       setDataset(next) {
         dataset = next;
         source = next?.table ? normalizeTable(next.table) : null;

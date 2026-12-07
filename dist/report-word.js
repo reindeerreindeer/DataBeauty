@@ -71,7 +71,7 @@
     const widthGrid = widths.map((width) => '<w:gridCol w:w="' + width + '"/>').join("");
     function rowXml(values, isHeading, index) {
       const fill = isHeading ? "DFEDF8" : index % 2 ? "F7FAFC" : "FFFFFF";
-      const properties = isHeading ? "<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "";
+      const properties = isHeading ? "<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "<w:trPr><w:cantSplit/></w:trPr>";
       const cells = widths.map((width, column) => {
         const value = values[column] ?? "";
         const numeric = !isHeading && /^-?[\d,.]+(?:%|\s(?:s|Hz|MB))?$/.test(String(value).trim());
@@ -130,7 +130,25 @@
     ];
     for (const section of report.sections || []) {
       if (section.heading) body.push(paragraph(section.heading, "Heading1"));
+      const overview = section.overview;
+      if (overview) {
+        body.push(paragraph("优先级总览", "Heading2"));
+        if (overview.total) body.push(paragraph(overview.summary, "Emphasis"));
+        body.push(paragraph(overview.note));
+        for (const item of overview.items) {
+          body.push(paragraph(item.label + " · " + item.heading + " · " + item.title, "Emphasis"));
+          body.push(paragraph(item.evidence, "Assessment"));
+        }
+      }
       for (const text of section.paragraphs || []) body.push(paragraph(text));
+      for (const item of section.assessments || []) {
+        body.push(paragraph(item.label + " · " + item.title, "Heading2"));
+        for (const [field, label] of [["evidence", "实测依据"], ["impact", "影响范围"], ["possible", "可能解释"],
+          ["action", "核验步骤"], ["check", "复核标准"]]) {
+          if (item[field]) body.push('<w:p><w:pPr><w:pStyle w:val="Assessment"/><w:keepLines/></w:pPr>' +
+            run(label + "　", true) + run(item[field]) + "</w:p>");
+        }
+      }
       if (section.findings?.length) {
         body.push(paragraph("诊断发现", "TableCaption"));
         for (const text of section.findings) body.push(paragraph("• " + text));
@@ -163,6 +181,9 @@
       style("Title", "Title", 42, "<w:keepNext/>" + spacing(0, 220), true) +
       style("Subtitle", "Subtitle", 20, "<w:keepNext/>" + spacing(0, 210)) +
       style("Heading1", "heading 1", 28, "<w:keepNext/><w:keepLines/>" + spacing(245, 105) + '<w:outlineLvl w:val="0"/>', true) +
+      style("Heading2", "heading 2", 24, "<w:keepNext/><w:keepLines/>" + spacing(200, 85) + '<w:outlineLvl w:val="1"/>', true) +
+      style("Emphasis", "Overview counts", 22, "<w:keepNext/>" + spacing(60, 80), true) +
+      style("Assessment", "Assessment", 21, spacing(0, 65)) +
       style("TableCaption", "Table Caption", 21, "<w:keepNext/>" + spacing(160, 70), true) +
       style("TableText", "Table Text", 20, spacing(0, 0)) + "</w:styles>";
   }
