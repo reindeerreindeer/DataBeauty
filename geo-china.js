@@ -6,7 +6,7 @@
 
   function placeKey(value) {
     return String(value ?? "").normalize("NFKC").toLowerCase().normalize("NFD")
-      .replace(/\p{M}/gu, "").replace(/[\s,，、·._/|:：()（）'-]+/g, "");
+      .replace(/\p{M}/gu, "").replace(/[\s,，、·._/|:：()（）'-]+/g, "").replace(/^(?:中华人民共和国|中国)(?=.)/, "");
   }
 
   function indexPlaces(data) {
@@ -54,19 +54,58 @@
     let province = provinceAliases.get(provinceName);
     if (provinceName && !province) return { status: "unmatched" };
 
-    let candidates = cityAliases.get(name);
+    // Prefer an exact match. Strip a district only after a complete municipal suffix.
+    const cityFor = text => cityAliases.get(text) ||
+      cityAliases.get(text.match(/^(.{1,12}?市).{1,14}(?:区|县|旗)$/u)?.[1]);
+    let candidates = cityFor(name);
     if (!candidates) {
-      const prefix = prefixes.find((part) => name.startsWith(part) && cityAliases.has(name.slice(part.length)));
+      const prefix = prefixes.find((part) => name.startsWith(part) && cityFor(name.slice(part.length)));
       if (prefix) {
         const implied = provinceAliases.get(prefix);
         if (province && province !== implied) return { status: "unmatched" };
         province = implied;
-        candidates = cityAliases.get(name.slice(prefix.length));
+        candidates = cityFor(name.slice(prefix.length));
       }
     }
     const matches = (candidates || []).filter((city) => !province || city.province === province);
     if (matches.length === 1) return { status: "matched", city: matches[0] };
     return { status: matches.length ? "ambiguous" : "unmatched" };
+  }
+
+  // Score likely location columns against the same dictionary used for plotting.
+  // A weak header alone should never turn an unrelated category into a map.
+  function detectFields(choices, sample) {
+    const result = { city: -1, province: -1, cityHits: 0, provinceHits: 0 };
+    const scores = { city: -1, province: -1 };
+    for (const [index, header] of choices) {
+      const name = String(header).normalize("NFKC").replace(/[\s_-]/g, "").replace(/\(.*\)$/, "");
+      const city = /(?:城市(?:名|名称)?|所在地(?:市)?|市名|地级市|地市|市区|^市$)$/i.test(name) ||
+        /(?:^|[\s_-])city(?:[\s_-]?name)?$/i.test(String(header).trim()) ||
+        /^(?:shipping|delivery|home|address|birth|destination|origin)?city(?:name)?$/i.test(name);
+      const province = /(?:省份?|省名|省级(?:行政区)?|省区|省市自治区|province(?:name)?|^state$)$/i.test(name);
+      const possible = city || province || /(?:地区|区域|地址|位置|地名|省市|省市区|地区名称|行政区|region|location|address)$/i.test(name);
+      if (!possible) continue;
+      let seen = 0, cityHits = 0, provinceHits = 0;
+      for (const row of sample) {
+        const cell = String(row[index] ?? "").trim();
+        if (!cell) continue;
+        seen++;
+        if (cell.length > 80) continue;
+        if (resolveCity(cell).status === "matched") cityHits++;
+        if (resolveProvince(cell).status === "matched") provinceHits++;
+      }
+      const kind = cityHits === provinceHits ? (province ? "province" : "city") :
+        cityHits > provinceHits ? "city" : "province";
+      if (!city && !province && !cityHits && !provinceHits) continue;
+      const hits = kind === "city" ? cityHits : provinceHits;
+      const score = hits / Math.max(1, seen) + ((kind === "city" ? city : province) ? .15 : 0);
+      if (score > scores[kind]) {
+        scores[kind] = score;
+        result[kind] = index;
+        result[kind + "Hits"] = hits;
+      }
+    }
+    return result;
   }
 
   function provinceGeometry(geography) {
@@ -84,7 +123,7 @@
     })) };
   }
 
-  const api = { resolveCity, resolveProvince, provinceGeometry };
+  const api = { resolveCity, resolveProvince, provinceGeometry, detectFields };
   if (commonJS) module.exports = api;
   else root.DataBeautyGeoChina = api;
 })(globalThis);

@@ -5,13 +5,13 @@
   const number = n => n.toLocaleString("zh-CN");
   const methods = { table: "字段统计", time: "时标检查", text: "文本计数", image: "画幅统计", audio: "解码属性", video: "视频规格", multimodal: "配对线索" };
   const starts = {
-    table: ["表格里哪些值值得先查？", "用订单示例找出金额缺失、重复记录和异常件数，选择一个字段试处理，再核对具体变更。"],
-    time: ["采样有中断，还是数值真的下降了？", "先确认时间、设备与读数列，再查断采、插补短缺口，最后查看趋势、周期和残差。"],
-    text: ["哪些词有用，哪些判断需要复核？", "检查文本长度与重复内容，选择停用词，核对词云和情感判断所依据的原句。"],
-    image: ["怎样把尺寸和光照不同的图片放在一起？", "先看原图与亮度分布，再试等比缩放、去噪或增强，对照细节是否保留。"],
-    audio: ["多段录音可以直接比较吗？", "先听样本，确认采样率、通道与静音片段，再统一格式并检查切片边界。"],
-    video: ["从哪些时刻抽帧更有代表性？", "先对照时长和画幅，再按镜头变化或固定间隔提取画面，核对时间戳。"],
-    multimodal: ["同一条记录里的图、声、文对应吗？", "可导入带 sample_id 和各模态路径或特征列的清单，也可一起导入同名媒体。示例含缺失、时钟漂移和错配。"]
+    table: ["检查表格质量", "导入 Excel 或 CSV，先找缺失和重复，再选择处理字段。用订单示例可练习按城市填补金额、绘制地区分布。"],
+    time: ["找出采样中断的时段", "指定时间和读数列，多台设备按编号分组。先确认采样间隔，再补短缺口、分解趋势和周期。"],
+    text: ["整理文本并核对分析结果", "导入文档或选择表格正文列，先检查重复和编码。调整停用词后看词云，再逐句核对情感判断。"],
+    image: ["统一尺寸和亮度", "可一次导入多张图片。对照原图和亮度分布，再决定是否缩放、降噪或增强，留意边缘和小字。"],
+    audio: ["对齐录音规格，定位静音", "试听样本，比较采样率和声道。剪掉低能量片段前，先回听起止点附近的轻声。"],
+    video: ["定位镜头变化，选择关键帧", "对照视频时长和画幅，按镜头变化或固定间隔抽帧。查看时间戳，确认短镜头是否遗漏。"],
+    multimodal: ["核对图像、声音与文字的对应关系", "导入同名媒体，或上传含 sample_id 和各模态路径或特征的清单。先查缺失与错配，再比较补全和融合方案。"]
   };
 
   function guidance(dataset) {
@@ -51,7 +51,7 @@
         }
         const notation = formatted.length ? "已按数值读取 " + field.groupedNumbers + " 个含千分位的金额或读数，例如第 " +
           formatted.join("、") + " 行。原表保留原始写法。" : "";
-        const reason = fill ? "先用中位数作对照并保留缺失标记。分组差异大或用于建模时，请分组核对并只在训练集拟合。" :
+        const reason = fill ? "先用中位数作对照并保留缺失标记。若设备或地区差异较大，在「填补范围」中选分组字段，比较各方案的验证误差。建模时仅使用训练集拟合。" :
           "先核查该列是否必填。缺失可能代表业务上不适用，确认含义后再决定是否填补。";
         return {
           title: "「" + field.name + "」缺失最多，" + number(field.missing) + " / " + number(n) + " 行（" + (field.missing * 100 / n).toFixed(1) + "%）",
@@ -71,7 +71,14 @@
       if (idx >= 0) return { title: "「" + profile.columns[idx].name + "」发现 " + profile.columns[idx].outliers + " 个极端读数",
         basis: "在非缺失数值中，低于第一四分位数减 1.5 倍四分位距，或高于第三四分位数加 1.5 倍四分位距的值会被标记。先比对原始记录，极端值也可能是有效事件。",
         plan: { operation: "outliers", column: idx, method: "mark" }, action: "设置异常标记" };
-      return { title: "已检查 " + number(n) + " 行，未发现缺失值或整行重复", basis: "这两项通过仍可能存在单位混用、业务键冲突或范围错误。请按字段含义设置唯一性和取值范围规则。" };
+      const geo = root.DataBeautyGeoChina || require("./geo-china.js");
+      const location = geo.detectFields(table.columns.map((name, index) => [index, name]), table.rows.slice(0, 200));
+      if (location.cityHits || location.provinceHits) return {
+        title: "已识别地名列，绘图前先核对城市和省份",
+        basis: "先用前 200 行以内的地名匹配城市和省份库。运行地名标准化可检查全表，保留原始写法并补充标准名称。保存结果后可到大屏查看各地分布。",
+        plan: { operation: "geography" }, action: "检查地名字段"
+      };
+      return { title: "已检查 " + number(n) + " 行，未发现缺失值或整行重复", basis: "继续核对业务编号是否唯一、金额和日期是否在合理范围。可先运行「业务规则校验」，只核查并保留原行。" };
     }
     if (family === "multimodal") {
       const mm = root.DataBeautyMultimodalWorkbench || require("./dataset-multimodal.js");

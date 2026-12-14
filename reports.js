@@ -424,7 +424,7 @@
       paragraphs: [...original.paragraphs, ...(analyzed?.paragraphs ?? [])],
       findings: analyzed?.findings ?? [], suggestions: analyzed?.suggestions ?? [],
       tables: [...original.tables, ...(analyzed?.tables ?? [])], plots: analyzed?.plots ?? [],
-    }, asset, { scan: rawScan, temporal, lean, before, solo });
+    }, asset, { scan: rawScan, temporal, lean, before, solo, grouping });
   }
 
   function batchSection(assets, mergedMedia) {
@@ -634,7 +634,8 @@
     const items = overview.items.map(item => '<li><a href="#' + escape(item.target) + '" class="report-priority-link">' +
       '<span class="report-level" data-level="' + escape(item.level) + '">' + escape(item.label) + '</span>' +
       '<span><strong>' + escape(item.title) + '</strong><small>' + escape(item.heading) + '</small><span>' +
-      escape(item.evidence) + '</span></span><span class="report-detail-arrow" aria-hidden="true">↘</span></a></li>').join("");
+      escape(item.evidence) + '</span>' + (item.action ? '<span class="report-first-action"><b>下一步</b>　' +
+      escape(item.action) + '</span>' : "") + '</span><span class="report-detail-arrow" aria-hidden="true">↘</span></a></li>').join("");
     return '<div class="report-overview"><strong class="report-overview-title">优先级总览</strong>' +
       (overview.total ? '<div class="report-counts">' + Object.entries(overview.counts).map(([level, n]) =>
         '<span data-level="' + escape(level) + '"><b>' + count(n) + '</b>' + escape(Analysis.labels[level]) + '</span>').join("") + "</div>" : "") +
@@ -716,6 +717,7 @@ h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .report-priorities { list-style: none; padding: 0; margin: .65rem 0 0; }
 .report-priority-link { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: .65rem; text-decoration: none; color: inherit; border-top: 1px solid #d8e4e5; padding: 10px 0; font-size: .91rem; }
 .report-priority-link small { display: block; }
+.report-first-action { display: block; margin-top: .36rem; color: #285181; }
 .report-priority-link:hover, .report-assessment:target { background: #f2f8f8; }
 .report-assessment dl { display: grid; grid-template-columns: 4.8em 1fr; gap: 6px; margin: .65rem 0 0; font-size: .91rem; }
 .report-assessment dt { font-weight: 650; color: #35565c; }
@@ -799,7 +801,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
             <button type="button" class="button ghost small" data-report-clear>清空</button>
           </div>
           <div class="report-source-list" data-report-source-list></div>
-          <p class="muted" data-report-empty>导入数据文件后，可在这里选择诊断范围。</p>
+          <p class="muted" data-report-empty>请先在工作台导入文件或示例数据，再勾选要检查的数据。</p>
         </fieldset>
         <section id="quality-workbench" aria-label="诊断发现" hidden></section>
         <fieldset class="report-options">
@@ -813,7 +815,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
         </fieldset>
         <fieldset class="report-outline">
           <legend>报告章节与小节</legend>
-          <p class="report-outline-help">第一次阅读可选「结论版」，先看哪些操作需要暂缓、依据是什么。需要复算时，选「全选章节」保留明细表和图表。</p>
+          <p class="report-outline-help">选「结论版」查看风险、依据和下一步建议。选「全选章节」保留统计表和图表。预览和下载使用相同的章节设置。</p>
           <div class="report-selection">
             <button type="button" class="button secondary small" data-report-brief>结论版</button>
             <button type="button" class="button secondary small" data-report-chapters-all>全选章节</button>

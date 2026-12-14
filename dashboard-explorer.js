@@ -2,11 +2,11 @@
   "use strict";
 
   const Core = root.DataBeautyCore || (typeof require === "function" ? require("./core.js") : null);
-  const palette = ["#345e93", "#6b91bd", "#9bb7d6", "#4e6a98", "#558bbd", "#b4cce6", "#365989"];
+  const palette = ["#225ebd", "#40afde", "#193d7e", "#789ade", "#0879a7", "#a0c8ff", "#395898"];
   const charts = {
     bar: "柱状图", line: "折线图", time: "时序折线 · 可播放", scatter: "散点图", bubble: "气泡图", pie: "环形图",
     hist: "直方图", box: "箱线图", heatmap: "分组热力图", corr: "相关性热力图", radar: "雷达图",
-    map: "地理散点图", geoheat: "地理热力图", region: "地区分级图"
+    map: "地理散点图", geoheat: "地理热力图 · 省域或点位", region: "世界分级图 · 国家或地区"
   };
   const sums = { count: "行数", sum: "求和", mean: "均值", median: "中位数", min: "最小值", max: "最大值" };
   const mapCharts = new Set(["map", "geoheat", "region"]);
@@ -21,7 +21,8 @@
   ]);
   const pointLimit = 50000;
   const playbackDurationMs = 12000;
-  const provinceColors = ["#cfe3f6", "#b4d4f1", "#92bfea", "#75a8df", "#577fb5"];
+  const provinceColors = ["#99d8ff", "#57b0f3", "#2784e3", "#1957ba", "#102f82"];
+  const noDataColor = "#f9fcff";
   const numberFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
   const scientificFormatter = new Intl.NumberFormat("zh-CN", { notation: "scientific", maximumSignificantDigits: 5 });
   const html = (value) => String(value ?? "").replace(/[&<>"']/g, (symbol) => ({
@@ -163,13 +164,13 @@
     return /毫秒|(?:^|[^a-z0-9])ms(?:$|[^a-z0-9])|(?:timestamp|time|date)ms$|millis(?:econds?)?$/i.test(name ?? "") ? "ms" : "s";
   }
 
-  function geographicFields(choices) {
+  function geographicFields(choices, examples = []) {
     const nameOf = (name) => name.normalize("NFKC").trim().replace(/\s*\(.*\)$/, "").replace(/[_ -](?:deg(?:rees)?|度)$/i, "");
     const find = (pattern) => choices.find(([, name]) => pattern.test(nameOf(name)))?.[0] ?? -1;
     return {
       lon: find(/^(lon|lng|longitude|经度)$/i), lat: find(/^(lat|latitude|纬度)$/i),
-      city: find(/^(?:城市(?:名称|名)?|所在地(?:市|城市)?|所在城市|地级市|地市|市名|city(?:[_ -]?name)?)$/i),
-      province: find(/^(?:省份?|省级(?:行政区)?|所在省份?|province(?:[_ -]?name)?|state)$/i),
+      ...chinaGeography().detectFields(choices, examples.map(item => item.row)),
+      country: find(/^(?:国家(?:名称)?|国家和地区|国家\/地区|country(?:[_ -]?name)?)$/i),
       category: find(/国家|城市|地区|city|country/i)
     };
   }
@@ -196,8 +197,8 @@
     const second = at(column);
     const pickedValue = at(value);
     const dimensions = [first, second].filter(Boolean);
-    const locations = geographicFields(fields.map(({ index, name }) => [index, name]));
-    const geoIndexes = [locations.lon, locations.lat, locations.city, locations.province];
+    const locations = geographicFields(fields.map(({ index, name }) => [index, name]), sample(rows, 250));
+    const geoIndexes = [locations.lon, locations.lat, locations.city, locations.province, locations.country];
     const usesLocation = dimensions.every(({ index }) => geoIndexes.includes(index));
     const metrics = fields.filter(measure);
     const ordinary = metrics.filter(({ name, index }) => !geoIndexes.includes(index) && !/^(?:index|id|序号|编号)$/i.test(name));
@@ -209,19 +210,23 @@
 
     if (usesLocation) {
       const examples = sample(rows, 250);
-      const { lon, lat, city, province, category } = locations;
+      const { lon, lat, city, province, category, country, cityHits, provinceHits } = locations;
+      const explicit = dimensions.map(field => field.index);
+      const weight = measure(pickedValue) ? value : -1;
+      if (country >= 0 && (explicit.includes(country) || (!explicit.length && !cityHits && !provinceHits))) {
+        return { ...config, type: "region", category: country, weight, method: weight < 0 ? "count" : "sum",
+          reason: "按国家或地区汇总。可在数值栏选择指标，查看各地合计。" };
+      }
+      if (!explicit.includes(lon) && !explicit.includes(lat) && (cityHits || provinceHits)) {
+        const byProvince = provinceHits && (explicit.includes(province) || (!explicit.includes(city) && provinceHits > cityHits));
+        const field = byProvince ? province : city;
+        return { ...config, type: "geoheat", locationMode: byProvince ? "province" : "city", city, province, weight,
+          method: weight < 0 ? "count" : "sum", reason: "按「" + columns[field] + "」归入省级区域，" +
+          (weight < 0 ? "颜色表示记录数。选择数值可比较各地指标。" : "颜色表示「" + columns[weight] + "」的省内合计。") };
+      }
       if (lon >= 0 && lat >= 0 && geographicRows(examples, lon, lat, -1, -1).length) {
         return { ...config, type: "map", locationMode: "coordinates", lon, lat, category, weight: pickedValue?.numeric ? value : -1,
           reason: "识别到有效的经度和纬度字段，按坐标绘制位置。" };
-      }
-      const hasCity = city >= 0 && examples.some(({ row }) => /[\u3400-\u9fff]|^(?:Beijing|Shanghai|Tianjin|Chongqing|Shenzhen|Guangzhou|Hangzhou|Chengdu|Wuhan)(?:\s+Shi)?$/i.test(String(row[city] ?? "").trim()));
-      if (hasCity) {
-        return { ...config, type: "map", locationMode: "city", city, province, weight: pickedValue?.numeric ? value : -1,
-          reason: "城市列含疑似中国城市名称，按离线城市库匹配并绘制代表点。" };
-      }
-      if (province >= 0 && examples.some(({ row }) => /[\u3400-\u9fff]/.test(String(row[province] ?? "")))) {
-        return { ...config, type: "geoheat", locationMode: "province", city, province, weight: pickedValue?.numeric ? value : -1,
-          method: pickedValue?.numeric ? "sum" : "count", reason: "按省份字段汇总并分级着色。" };
       }
     }
 
@@ -297,11 +302,11 @@
   }
 
   function baseMap(map) {
-    return { map, roam: true, itemStyle: { areaColor: "#dfe4f0", borderColor: "#8a97ac", borderWidth: .55 }, emphasis: { disabled: true } };
+    return { map, roam: true, scaleLimit: { min: .7, max: 25 }, itemStyle: { areaColor: "#e4f0fd", borderColor: "#87aed5", borderWidth: .65 }, emphasis: { disabled: true } };
   }
 
   function mapLegend() {
-    return { left: "center", bottom: 13, orient: "horizontal", calculable: true, inRange: { color: ["#e1edf9", "#b8d3ec", "#82add6", "#557fb2", "#2a4f83"] } };
+    return { left: "center", bottom: 13, orient: "horizontal", calculable: true, inRange: { color: provinceColors }, textStyle: { color: "#234876" } };
   }
 
   function usesChinaGeography(config) {
@@ -368,8 +373,18 @@
     }
     if (!locked) return pieces;
     const [lower, upper = lower] = legendLabels(min === max ? [min] : [min, max]);
-    return [{ lt: min, color: "#f4f9ff", label: "< " + lower }, ...pieces,
-      { gt: max, color: "#345988", label: "> " + upper }];
+    return [{ lt: min, color: "#bdeaff", label: "< " + lower }, ...pieces,
+      { gt: max, color: "#09194d", label: "> " + upper }];
+  }
+
+  function colorFor(pieces, value) {
+    return pieces.find(p => p.value !== undefined ? value === p.value :
+      (p.lt === undefined || value < p.lt) && (p.gt === undefined || value > p.gt) &&
+      (p.gte === undefined || value >= p.gte) && (p.lte === undefined || value <= p.lte))?.color ?? noDataColor;
+  }
+
+  function mapError(message, issues) {
+    return Object.assign(new Error(message), { issues });
   }
 
   function provinceChoropleth(rows, { locationMode, city = -1, province = -1, weight = -1, method, legendMode, legendDomain }, columns) {
@@ -396,11 +411,16 @@
       else total.values.push(value);
     }
 
-    for (const { row } of rows) {
+    const issues = [];
+    for (const { row, index } of rows) {
       const match = resolve(row);
       diagnostics[match.status]++;
-      if (match.status !== "matched") continue;
       const value = measure(row);
+      if (issues.length < 20 && (match.status !== "matched" || value === null)) {
+        const reason = { missing: "地名空白", unmatched: "未识别或省市不符", ambiguous: "同名城市，请补充省份", matched: "指标缺失或非数值" };
+        issues.push([index, cellText(row[province]), cellText(row[city]), reason[match.status]]);
+      }
+      if (match.status !== "matched") continue;
       if (value === null) diagnostics.invalidWeight++;
       tally(totals, provinceName(match), value);
     }
@@ -411,7 +431,7 @@
       invalidWeight && "数值无效 " + invalidWeight].filter(Boolean).join(" · ");
     const data = [...totals].flatMap(([name, { values }]) => values.length ?
       [{ name, value: aggregate(values, aggregation), records: values.length }] : []);
-    if (!data.length) throw new Error(summary + "。请选择有效的地名和数值字段。");
+    if (!data.length) throw mapError(summary + (matched ? "。先将数值切回记录数，再核对指标格式。" : "。检查位置来源和地名列，或先在表格中运行「地名标准化」。"), issues);
     if (data.some((entry) => !Number.isFinite(entry.value))) throw new Error(summary + "。省域汇总超出数值范围。");
 
     const limits = data.map(({ value }) => value);
@@ -439,7 +459,7 @@
     const legendLayout = { orient: "horizontal", left: "center", bottom: 14, itemWidth: 18, itemHeight: 11, itemGap: 10 };
     const mapLayout = { layoutCenter: ["50%", "48%"], layoutSize: "116%" };
     return { option: {
-      backgroundColor: "#eff6fc",
+      backgroundColor: "#edf5ff",
       tooltip: { trigger: "item", confine: true, formatter: ({ name, value, data: details }) => html(name) +
         (Number.isFinite(value) ? "<br>" + html(metric) + " " + legendNumber(value) + "<br>有效记录 " + (details?.records ?? 0) + " 条" : "<br>暂无数据") },
       visualMap: { type: "piecewise", seriesIndex: 0, pieces, ...legendLayout,
@@ -447,21 +467,28 @@
       series: [{
         type: "map", map: chinaProvinceMap, name: metric, data, roam: true, aspectScale: 0.82,
         ...mapLayout,
-        itemStyle: { areaColor: "#e2eef9", borderColor: "#a3c2df", borderWidth: 0.8 },
-        emphasis: { label: { show: true, color: "#183953" }, itemStyle: { borderColor: "#5281ae", borderWidth: 1.3 } },
+        scaleLimit: { min: .75, max: 14 },
+        itemStyle: { areaColor: noDataColor, borderColor: "#98bce1", borderWidth: .85 },
+        label: { show: true, formatter: p => Number.isFinite(p.value) ? p.name.replace(/(?:省|市|特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区)$/, "") : "",
+          fontSize: 11, fontWeight: 600, color: "#132f54", textBorderColor: "#fff", textBorderWidth: 2.5 },
+        labelLayout: { hideOverlap: true },
+        emphasis: { label: { show: true, formatter: "{b}", color: "#183953" }, itemStyle: { areaColor: "#bfe9ff", borderColor: "#1a519c", borderWidth: 1.5 } },
       }],
-      graphic: [{ type: "text", right: 10, top: 8, silent: true,
+      graphic: [{ type: "rect", left: 13, top: 13, silent: true, shape: { width: 13, height: 10, r: 2 }, style: { fill: noDataColor, stroke: "#98bce1" } },
+        { type: "text", left: 32, top: 12, silent: true, style: { text: "无有效数据", fill: "#365879", fontSize: 11 } },
+        { type: "text", right: 10, top: 12, silent: true,
         style: { text: attribution, fill: "#526b85", fontSize: 10 } }],
       media: [
         { query: { maxWidth: 700 }, option: { visualMap: legendLayout, series: [{ ...mapLayout, layoutSize: "94%" }] } },
         { query: { maxWidth: locked ? 640 : 480 }, option: {
           visualMap: { orient: "vertical", left: 12, bottom: 8, itemWidth: 12, itemHeight: 8, itemGap: 3 },
-          series: [{ layoutCenter: ["50%", "38%"], layoutSize: "88%" }],
+          series: [{ layoutCenter: ["50%", "41%"], layoutSize: "94%", label: { show: false } }],
         } },
         { option: { visualMap: legendLayout, series: [mapLayout] } },
       ],
     }, stats: summary + " · " + data.length + " 个省级区域 · " + metric, diagnostics,
-    legendDomain: domain, provinceNames: [...totals.keys()], provinceDetails };
+    legendDomain: domain, provinceNames: [...totals.keys()], provinceDetails, metric, issues,
+    ranked: data.toSorted((a, b) => b.value - a.value).map(item => ({ ...item, color: colorFor(pieces, item.value) })) };
   }
 
   function cityCoordinates(rows, { city: cityField, province = -1, weight = -1, type }, columns) {
@@ -543,13 +570,15 @@
         matched++;
       }
       if (!matched) throw new Error("地区未匹配。选择国家或地区的标准中文或英文名称列。");
-      const data = [...regions].map(([name, values]) => ({ name, value: aggregate(values, config.method) }));
-      const usable = data.map((item) => item.value).filter((value) => value !== null);
+      const data = [...regions].map(([name, values]) => ({ name, value: aggregate(values, config.method) })).filter(item => item.value !== null);
+      const usable = data.map((item) => item.value);
       if (!usable.length) throw new Error("已匹配的地区没有可汇总数值。");
-      return { option: { visualMap: { ...legend, min: Math.min(0, ...usable), max: Math.max(1, ...usable) },
+      return { option: { visualMap: { ...legend, type: "piecewise", calculable: false, selectedMode: false,
+        pieces: provinceLegend([Math.min(...usable), Math.max(...usable)], false, config.method === "count") },
         tooltip: { confine: true, formatter: ({ name, value }) => html(names.get(name) ?? name) + " · " +
           (Number.isFinite(value) ? format(value) : "暂无汇总") },
-        series: [{ ...mapOptions, type: "map", name: sums[config.method], data, emphasis: { label: { show: true } } }] },
+        series: [{ ...mapOptions, itemStyle: { ...mapOptions.itemStyle, areaColor: noDataColor }, type: "map", name: sums[config.method], data,
+          emphasis: { label: { show: true, formatter: ({ name }) => names.get(name) ?? name }, itemStyle: { areaColor: "#bfe9ff" } } }] },
       stats: "匹配 " + matched + " / " + rows.length + " 行，覆盖 " + data.length + " 个地区 · Natural Earth 1:110m" };
     }
     if (!Number.isInteger(config.lon) || !Number.isInteger(config.lat) || config.lon < 0 || config.lat < 0 || config.lon === config.lat) {
@@ -572,7 +601,7 @@
     const maximum = Math.max(1, displayed.reduce((max, point) => Math.max(max, Math.abs(point[2])), 0));
     const series = isHeat
       ? { type: "heatmap", coordinateSystem: "geo", name: config.weight < 0 ? "记录密度" : columns[config.weight],
-        pointSize: 18, blurSize: 29, data: displayed.map((point) => point.slice(0, 3)) }
+        pointSize: 20, blurSize: 25, minOpacity: .32, maxOpacity: .96, data: displayed.map((point) => point.slice(0, 3)) }
       : { type: "scatter", coordinateSystem: "geo", name: "坐标点", data: displayed.map((point) => ({ name: point[3], value: point.slice(0, 3) })),
         symbolSize: (value) => config.weight < 0 ? 12 : 7 + 22 * Math.sqrt(Math.abs(value[2]) / maximum), itemStyle: { color: "#3553d6", opacity: .78 } };
     return { option: { geo: mapOptions, ...(isHeat ? { visualMap: { ...legend, dimension: 2, min: 0, max: maximum } } : {}), series: [series],
@@ -585,8 +614,8 @@
   function buildChart(rows, config, columns, world) {
     const { type, x, y, z, method, selected } = config;
     const barAxes = (labels, name = "") => ({
-      xAxis: { type: "category", data: labels, axisLabel: { hideOverlap: true } },
-      yAxis: { type: "value", name }
+      xAxis: { type: "category", data: labels, axisLabel: { hideOverlap: true, width: 110, overflow: "truncate", rotate: labels.length > 7 ? 28 : 0 } },
+      yAxis: { type: "value", name, splitLine: { lineStyle: { color: "#dfebf8", type: "dashed" } } }
     });
     if (!rows.length) throw new Error("请先选择包含记录的范围。");
     if (usesProvinceFill(config)) return provinceChoropleth(rows, config, columns);
@@ -604,17 +633,29 @@
       if (type === "pie") {
         const values = groups.map(([, items]) => summarize(items));
         if (values.some((value) => value !== null && value < 0) || !values.some((value) => value > 0)) throw new Error("环形图需要非负汇总且至少一个分组为正。");
-        return { option: { series: [{ type: "pie", radius: ["34%", "67%"], data: labels.flatMap((name, i) => values[i] === null ? [] : [{ name, value: values[i] }]) }] }, stats };
+        const slices = labels.flatMap((name, i) => values[i] === null ? [] : [{ name, value: values[i] }]).sort((a, b) => b.value - a.value);
+        const hidden = slices.length > 9 ? slices.splice(8) : [];
+        if (hidden.length) slices.push({ name: "其余 " + hidden.length + " 组", value: aggregate(hidden.map(s => s.value), "sum") });
+        return { option: { legend: { type: "scroll", bottom: 5 }, tooltip: { formatter: p => html(p.name) + " · " + format(p.value) + "（" + p.percent + "%）" },
+          series: [{ type: "pie", radius: ["38%", "65%"], center: ["50%", "46%"], data: slices,
+            itemStyle: { borderWidth: 2, borderColor: "#fff", borderRadius: 4 }, minShowLabelAngle: 9,
+            label: { formatter: "{b}  {d}%", width: 100, overflow: "truncate" } }] },
+          stats: stats + (hidden.length ? " · 保留前 8 组，其余合并" : "") + " · 占比按各组汇总值之和计算" };
       }
       const nested = Number.isInteger(z) && z >= 0 && z !== x ? groups.map(([, items]) => group(items, z)) : null;
-      const seriesLabels = nested ? [...new Set(nested.flatMap((cell) => [...cell.keys()]))] : [columns[y]];
+      const seriesLabels = nested ? [...new Set(nested.flatMap((cell) => [...cell.keys()]))] : [method === "count" ? "记录数" : columns[y]];
       if (seriesLabels.length > 30) throw new Error("列字段类别超过 30 个。请选择其他列字段或较小的行范围。");
       const series = seriesLabels.map((name) => ({ type, name,
         data: nested ? nested.map((cell) => cell.has(name) ? summarize(cell.get(name)) : null) : groups.map(([, items]) => summarize(items)),
-        symbolSize: 6, lineStyle: { width: 2.5 }, barMaxWidth: 65 }));
+        symbolSize: 6, showSymbol: labels.length < 45, lineStyle: { width: 2.5 }, barMaxWidth: 60,
+        emphasis: { focus: "series" }, itemStyle: { borderRadius: 4 },
+        label: { show: !nested && labels.length <= 10, position: "top", color: "#234876", formatter: p => format(p.value) } }));
       if (!series.some((item) => item.data.some((value) => value !== null))) throw new Error("选定字段没有可汇总的数值。");
       return { option: { ...barAxes(labels, method === "count" ? "行数" : columns[y]), tooltip: { trigger: "axis" },
-        ...(nested ? { legend: { type: "scroll" } } : {}), dataZoom: labels.length > 18 ? [{ type: "inside" }] : [], series }, stats };
+        ...(nested ? { legend: { type: "scroll" } } : {}), ...(labels.length > 18 ? {
+          grid: { left: 25, right: 24, top: 58, bottom: 65, containLabel: true },
+          dataZoom: [{ type: "inside", endValue: 17 }, { type: "slider", height: 20, bottom: 10, endValue: 17 }]
+        } : {}), series }, stats };
     }
     if (type === "time") {
       const data = timelineRows(rows, x, y, config.unit);
@@ -642,7 +683,8 @@
           return items.join("<br>");
         } },
         grid: { left: 36, right: 26, top: 45, bottom: 47, containLabel: true },
-        series: [{ id: "timeline", type: "line", name: columns[y], data: plotted.map((point) => point.slice(0, 2)), showSymbol: plotted.length < 28, connectNulls: false }] },
+        series: [{ id: "timeline", type: "line", name: columns[y], data: plotted.map((point) => point.slice(0, 2)), showSymbol: plotted.length < 28,
+          areaStyle: { opacity: .1 }, lineStyle: { width: 2 }, connectNulls: false }] },
       playback: plotted, timeMode: mode, stats: data.length + " / " + rows.length + " 行含有效时间 · " + measure.length +
         " 个数值 · 绘制 " + plotted.length + " 个时间点" + (plotted.length < data.length ? "（保留各段极值与缺口）" : "") +
         (plotted.length > 1 ? " · 1× 播放约 12 秒" : "") };
@@ -654,12 +696,15 @@
       });
       if (!data.length) throw new Error("找不到同时具备所选数值的行。气泡面积字段须非负。");
       const current = sample(data), maximum = data.reduce((max, point) => Math.max(max, point[2]), 1);
-      return { option: { xAxis: { type: "value", name: columns[x], scale: true }, yAxis: { type: "value", name: columns[y], scale: true },
+      const pair = pearson(data.map(point => ({ row: point })), 0, 1);
+      return { option: { xAxis: { type: "value", name: columns[x], nameLocation: "middle", nameGap: 30, scale: true }, yAxis: { type: "value", name: columns[y], scale: true },
+        grid: { left: 20, right: 22, top: 46, bottom: 50, containLabel: true }, dataZoom: [{ type: "inside", filterMode: "none" }],
         tooltip: { formatter: ({ value }) => "行 " + value[3] + "<br>" + html(columns[x]) + " " + format(value[0]) +
           "<br>" + html(columns[y]) + " " + format(value[1]) + (type === "bubble" ? "<br>" + html(columns[z]) + " " + format(value[2]) : "") },
         series: [{ type: "scatter", data: current, symbolSize: (value) => type === "bubble" ? Math.max(2, 34 * Math.sqrt(value[2] / maximum)) : 8,
-          itemStyle: { color: type === "bubble" ? "#3d5bdf" : palette[0], opacity: .67 } }] },
-      stats: "可用 " + data.length + " / " + rows.length + " 行，绘制 " + current.length + " 点" };
+          itemStyle: { color: type === "bubble" ? "#237ee0" : palette[0], opacity: .65, borderColor: "#fff", borderWidth: .6 } }] },
+      stats: "可用 " + data.length + " / " + rows.length + " 行，绘制 " + current.length + " 点" +
+        (pair.r === null ? "" : " · 全部有效行的 Pearson r = " + format(pair.r)) + (type === "bubble" ? " · 面积表示「" + columns[z] + "」" : "") };
     }
     if (type === "hist" || type === "box") {
       const usable = rows.filter((item) => number(item.row[y]) !== null);
@@ -689,7 +734,8 @@
         return [inside[0], q1, quantile(values, .5), q3, inside.at(-1)];
       });
       return { option: { ...barAxes(groups.map(([key]) => key), columns[y]), tooltip: { trigger: "item" },
-        series: [{ type: "boxplot", name: columns[y], data: boxes }, { type: "scatter", name: "1.5×IQR 外点", data: sample(outliers), symbolSize: 6 }] },
+        series: [{ type: "boxplot", name: columns[y], data: boxes, itemStyle: { color: "#cfe8ff", borderColor: "#24569f" } },
+          { type: "scatter", name: "1.5×IQR 外点", data: sample(outliers), symbolSize: 7, itemStyle: { color: "#176bbf" } }] },
       stats: usable.length + " 个有效值 · " + groups.length + " 组 · " + outliers.length + " 个箱线外点" };
     }
     if (type === "corr" || type === "heatmap") {
@@ -711,10 +757,12 @@
         const yLookup = new Map(yLabels.map((label, index) => [label, index]));
         points = [...group(rows, x)].flatMap(([, items], i) => [...group(items, z)].flatMap(([key, subset]) => {
           const value = aggregate(subset.map((item) => number(item.row[y])), method);
-          return value === null ? [] : [[i, yLookup.get(key), value, subset.length]];
+          const n = method === "count" ? subset.length : subset.filter(item => number(item.row[y]) !== null).length;
+          return value === null ? [] : [[i, yLookup.get(key), value, n]];
         }));
-        min = Math.min(0, ...points.map((point) => point[2]));
-        max = Math.max(1, ...points.map((point) => point[2]));
+        min = Math.min(...points.map((point) => point[2]));
+        max = Math.max(...points.map((point) => point[2]));
+        if (min === max) { min -= .5; max += .5; }
         stats = rows.length + " 行 · " + points.length + " 个可用交叉分组 · " + sums[method];
       }
       if (!points.length) throw new Error("没有满足统计条件的格子。请选择有效数值列和记录范围。");
@@ -722,13 +770,16 @@
         grid: { left: 35, right: 35, top: 25, bottom: 63, containLabel: true },
         xAxis: { type: "category", data: xLabels, axisLabel: { hideOverlap: true, rotate: xLabels.length > 6 ? 35 : 0 } },
         yAxis: { type: "category", data: yLabels, axisLabel: { hideOverlap: true } },
-        visualMap: { dimension: 2, min, max, orient: "horizontal", left: "center", bottom: 8, inRange: { color: type === "corr" ? ["#314fd6", "#e0e8fc", "#246f91"] : ["#ccd8f6", "#809bc7", "#1d689d"] } },
+        visualMap: { dimension: 2, min, max, orient: "horizontal", left: "center", bottom: 8,
+          inRange: { color: type === "corr" ? ["#087883", "#edf6ff", "#153b9d"] : provinceColors } },
         tooltip: { formatter: ({ value }) => html(xLabels[value[0]]) + " × " + html(yLabels[value[1]]) + "<br>数值 " + format(value[2]) + " · n = " + value[3] },
-        series: [{ type: "heatmap", data: points, label: { show: points.length <= 48, formatter: ({ value }) => String(format(value[2])) } }]
+        series: [{ type: "heatmap", data: points, itemStyle: { borderWidth: 1, borderColor: "#fff" },
+          label: { show: points.length <= 48 && xLabels.length < 10, color: "#102e52", textBorderColor: "#fff", textBorderWidth: 2,
+            formatter: ({ value }) => String(format(Number(value[2].toPrecision(3)))) } }]
       }, stats };
     }
-    const numerics = selected.filter((index) => rows.some((item) => number(item.row[index]) !== null));
-    if (numerics.length < 3 || numerics.length > 12) throw new Error("雷达图需要勾选 3–12 个有效数值列。");
+    const numerics = selected.filter((index) => index !== x && rows.some((item) => number(item.row[index]) !== null));
+    if (numerics.length < 3 || numerics.length > 12) throw new Error("除分组字段外，请在可用字段中勾选 3–12 个数值指标。");
     const groups = x < 0 ? [["全部", rows]] : [...group(rows, x)];
     if (groups.length > 12) throw new Error("雷达图最多展示 12 组，请缩小范围或切换分组列。");
     const raw = groups.map(([key, items]) => ({ name: key, values: numerics.map((index) => aggregate(items.map((item) => number(item.row[index])), "mean")) }));
@@ -738,7 +789,8 @@
       const num = number(row[index]);
       return num === null ? [lo, hi] : [Math.min(lo, num), Math.max(hi, num)];
     }, [Infinity, -Infinity]));
-    return { option: { legend: { bottom: 5, type: "scroll" }, radar: { indicator: numerics.map((index) => ({ name: columns[index], max: 100 })), radius: "61%" },
+    return { option: { legend: { bottom: 5, type: "scroll" }, radar: { indicator: numerics.map((index) => ({ name: columns[index], min: 0, max: 100 })), radius: "58%",
+      splitArea: { areaStyle: { color: ["#fff", "#eff6ff"] } }, axisName: { color: "#234876", width: 78, overflow: "truncate" } },
       tooltip: { formatter: ({ dataIndex, name }) => html(name) + ready[dataIndex].values.map((value, i) => "<br>" + html(columns[numerics[i]]) + " " + format(value)).join("") },
       series: [{ type: "radar", data: ready.map(({ name, values }) => ({ name, value: values.map((value, i) => {
         const [lo, hi] = ranges[i];
@@ -751,7 +803,7 @@
     const categoryListId = "explorer-category-values-" + ++explorerCount;
     const timeHintId = "explorer-time-hint-" + explorerCount;
     host.innerHTML = [
-      '<section class="panel explorer"><header class="explorer-head"><h3>自选行列图表</h3>',
+      '<section class="panel explorer"><header class="explorer-head"><h3>探索数据</h3>',
       '<button type="button" class="button secondary small" data-plot-fullscreen>全屏展示</button></header>',
       '<p class="explorer-empty empty-note">导入数据表，或用示例订单体验图表和地图。</p>',
       '<div class="explorer-body" hidden><div class="explorer-controls">',
@@ -777,7 +829,7 @@
       '</div><p class="explorer-tip" id="' + timeHintId + '" data-plot-time-hint hidden></p></fieldset>',
       '<div class="actions"><button type="button" class="button ghost small" data-plot-clear-filters>清除筛选</button></div></div></details>',
       '<fieldset class="explorer-columns"><legend>可用字段</legend><div class="explorer-field-actions actions">',
-      '<p class="explorer-tip">把字段拖到下方槽位，或用下拉框选择。</p>',
+      '<p class="explorer-tip">拖动或选择字段。行、列决定分组，数值决定比较的指标。留空时自动推荐。</p>',
       '<button type="button" class="button ghost small" data-column-select="all">全选</button>',
       '<button type="button" class="button ghost small" data-column-select="none">清空</button></div>',
       '<div class="explorer-column-choices" data-plot-columns></div></fieldset>',
@@ -790,7 +842,9 @@
       '<label class="field"><span>省域色阶</span><select data-plot-legend-mode><option value="follow">跟随筛选</option>',
       '<option value="lock">锁定当前色阶</option></select></label><p class="explorer-tip" data-plot-legend-summary></p></div>',
       '<p class="explorer-tip" data-plot-status aria-live="polite"></p>',
-      '<div class="explorer-plot" role="img" aria-label="当前配置生成的数据图表"></div>',
+      '<div class="plot-layout"><div class="explorer-plot" role="img" aria-label="当前配置生成的数据图表"></div>',
+      '<aside class="plot-ranking" data-plot-ranking hidden></aside></div>',
+      '<details class="plot-issues" data-plot-issues hidden><summary></summary><div class="table-scroll"></div></details>',
       '<section class="explorer-province-drill" data-plot-province-drill aria-label="省内城市与记录" hidden>',
       '<label class="field"><span>省内城市与记录</span><select data-plot-province></select></label>',
       '<div data-plot-province-detail hidden></div></section>',
@@ -900,6 +954,8 @@
       if (select.selectedIndex === -1) select.selectedIndex = 0;
       select.addEventListener("change", () => {
         fieldsState[key] = select.value;
+        if (key === "weight") delete fieldsState.method;
+        if (key === "locationMode") { delete fieldsState.city; delete fieldsState.province; }
         draw();
       });
       wrapper.append(title, select);
@@ -974,7 +1030,9 @@
       advice.dataset.chartType = actualType;
       advice.textContent = automatic ? "自动推荐 · " + charts[actualType] + " · " + recommendation.reason : "";
       const base = automatic ? recommendation : { type: actualType, selected: allowed };
-      const preferredGroup = choices.find(([index]) => active.profile?.columns[index]?.type === "text") || choices[0];
+      const categorical = describeFields(examples, columns, allowed).filter(f => !f.time && !f.numeric && f.distinct > 1 && f.distinct <= 70);
+      const preferredGroup = choices.find(([index]) => index === categorical[0]?.index) ||
+        choices.find(([index]) => active.profile?.columns[index]?.type === "text") || choices[0];
       const groupChoice = [["-1", "按原始行号"], ...choices];
       const row = roles.row, column = roles.column, value = roles.value;
       const use = (index) => num.some(([candidate]) => candidate === index) ? index : undefined;
@@ -995,51 +1053,54 @@
         set("y", "曲线数值", numeric, value ?? [row, column].find((index) => index !== time && use(index) !== undefined), numeric.find(([index]) => index !== time)?.[0]);
         field("unit", "数值时间单位", [["s", "秒"], ["ms", "毫秒"]], numericTimeUnit(columns[time]));
         field("timeMode", "时间轴", [["auto", "自动识别"], ["relative", "相对时间（秒）"], ["calendar", "UTC 日期时间"]], "auto");
-      } else if (mapCharts.has(actualType) && !automatic) {
-        const { lon, lat, city, province, category } = geographicFields(choices);
+      } else if (mapCharts.has(actualType) && (!automatic || usesProvinceFill(base) || actualType === "region")) {
+        const { lon, lat, city, province, category, country } = geographicFields(choices, examples);
+        const assigned = [row, column].filter(validField);
         if (actualType === "region") {
-          set("category", "国家 / 地区列", choices, row ?? column, category < 0 ? preferredGroup?.[0] : category);
-        } else {
+          set("category", "国家 / 地区列", choices, row ?? column, country >= 0 ? country : category < 0 ? preferredGroup?.[0] : category);
+        } else if (!automatic) {
           const heat = actualType === "geoheat";
-          const preferredMode = city >= 0 && (heat || lon < 0 || lat < 0) ? "city" :
+          const preferredMode = heat && assigned.includes(province) ? "province" :
+            city >= 0 && !assigned.includes(lat) && !assigned.includes(lon) && (heat || assigned.includes(city) || lon < 0 || lat < 0) ? "city" :
             heat && province >= 0 ? "province" : "coordinates";
           const modes = [["coordinates", "经纬度字段"], ["city", "中国城市名称"]];
           if (heat) modes.push(["province", "中国省份名称"]);
           const locationMode = field("locationMode", "位置来源", modes, preferredMode).value;
           if (locationMode === "city") {
-            set("city", "城市列", [[-1, "选择城市列"], ...choices], row, city);
-            set("province", "省份列", [[-1, "可选，用于区分同名城市"], ...choices], column, province);
+            const cityIndex = set("city", "城市列", [[-1, "选择城市列"], ...choices], assigned.find(i => i === city), city);
+            set("province", "省份列", [[-1, "可选，用于区分同名城市"], ...choices.filter(([i]) => i !== cityIndex)], assigned.find(i => i === province && i !== cityIndex), province);
             if (heat) field("heatStyle", "绘制方式", [["province", "省域分级着色"], ["points", "城市点位热力"]], "province");
           } else if (locationMode === "province") {
-            const provinceField = set("province", "省份列", [[-1, "选择省份列"], ...choices], row ?? column, province);
+            const provinceField = set("province", "省份列", [[-1, "选择省份列"], ...choices], assigned.find(i => i === province), province);
             field("city", "下钻用城市列", [[-1, "城市未提供"], ...choices.filter(([index]) => index !== provinceField)], city);
           } else {
-            set("lon", "经度列", [[-1, "选择经度列"], ...choices], use(column), lon);
-            set("lat", "纬度列", [[-1, "选择纬度列"], ...choices], use(row), lat);
+            set("lon", "经度列", [[-1, "选择经度列"], ...choices], assigned.find(i => i === lon) ?? (lon < 0 ? use(column) : undefined), lon);
+            set("lat", "纬度列", [[-1, "选择纬度列"], ...choices], assigned.find(i => i === lat) ?? (lat < 0 ? use(row) : undefined), lat);
             field("category", "点位名称", [[-1, "使用行号"], ...choices], category);
           }
         }
-        const weight = set("weight", "数值 / 权重", [["-1", "每条记录权重 1"], ...numeric], value, -1);
-        const mode = inputs.querySelector('[data-plot-field="locationMode"]')?.value;
+        const weight = set("weight", "数值 / 权重", [["-1", "按记录数"], ...num], value, -1);
+        const mode = inputs.querySelector('[data-plot-field="locationMode"]')?.value ?? base.locationMode;
         const heatStyle = inputs.querySelector('[data-plot-field="heatStyle"]')?.value;
-        if (usesProvinceFill({ type: actualType, locationMode: mode, heatStyle })) {
-          field("method", "省域汇总", weight < 0 ? [["count", sums.count]] :
-            [["sum", sums.sum], ["mean", sums.mean], ["count", sums.count]], weight < 0 ? "count" : "sum");
+        if (usesProvinceFill({ type: actualType, locationMode: mode, heatStyle }) || actualType === "region") {
+          if (weight < 0) base.method = "count";
+          if (!automatic || weight >= 0) field("method", actualType === "region" ? "地区汇总" : "省域汇总",
+            weight < 0 ? [["count", sums.count]] : Object.entries(sums), weight < 0 ? "count" : "sum");
+          if (automatic && weight >= 0) advice.textContent = "自动推荐 · " + charts[actualType] + " · 指标为「" + columns[weight] + "」，可切换汇总方式。";
         }
-        if (actualType === "region") field("method", "汇总方式", Object.entries(sums), value === undefined && fieldsState.weight === undefined ? "count" : "sum");
       } else if (!mapCharts.has(actualType)) {
         const composed = ["bar", "line", "pie", "heatmap"].includes(actualType);
         const heat = actualType === "heatmap";
         if (composed) {
           const x = set("x", heat ? "横轴分组" : "分组 / 横轴", groupChoice, heat ? column : row ?? column, preferredGroup?.[0]);
-          if (heat) set("z", "纵轴分组", choices, row, choices.find(([index]) => index !== x)?.[0]);
+          if (heat) set("z", "纵轴分组", choices, row, categorical.find(f => f.index !== x)?.index ?? choices.find(([index]) => index !== x)?.[0]);
           if (["bar", "line"].includes(actualType) && row !== undefined && column !== undefined) base.z = column;
         }
-        if (["radar", "box"].includes(actualType)) set("x", "分组", [["-1", "全部合并"], ...choices], row ?? column, actualType === "radar" ? preferredGroup?.[0] : -1);
+        if (["radar", "box"].includes(actualType)) set("x", "分组", [["-1", "全部合并"], ...choices], row ?? column, actualType === "radar" ? categorical.find(f => f.distinct <= 12)?.index ?? -1 : -1);
         if (composed || ["hist", "box"].includes(actualType)) set("y", "数值字段", numeric, value, numeric[0]?.[0]);
         if (composed) {
           const methods = !num.length || (automatic && base.y < 0) ? [["count", sums.count]] : Object.entries(sums);
-          field("method", "汇总方式", methods, automatic ? base.method : num.length ? "mean" : "count");
+          field("method", "汇总方式", methods, automatic ? base.method : !num.length || (actualType === "pie" && value === undefined) ? "count" : "mean");
         }
       }
       if (focused) inputs.querySelector('[data-plot-field="' + focused + '"]:not([hidden])')?.focus({ preventScroll: true });
@@ -1113,7 +1174,48 @@
       return '<table class="data-table"><thead><tr>' + th + "</tr></thead><tbody>" + tr + "</tbody></table>";
     }
 
+    const ranking = find("[data-plot-ranking]");
+    const skipped = find("[data-plot-issues]");
+    function showIssues(issues = []) {
+      skipped.hidden = !issues.length;
+      skipped.querySelector("summary").textContent = "查看未计入地图的记录（前 " + issues.length + " 行）";
+      skipped.querySelector("div").innerHTML = issues.length ? tableMarkup(["原表行号", "省份", "城市", "未计入原因"], issues) : "";
+    }
+
+    function showRanking(chart) {
+      ranking.hidden = !chart?.ranked;
+      ranking.parentElement.classList.toggle("with-ranking", !ranking.hidden);
+      ranking.replaceChildren();
+      if (ranking.hidden) return;
+      const heading = document.createElement("h4");
+      heading.textContent = chart.metric;
+      const hint = document.createElement("p");
+      hint.textContent = "按汇总值排序，点击查看城市和原始行";
+      const list = document.createElement("div");
+      const max = Math.max(...chart.ranked.map(item => Math.abs(item.value))) || 1;
+      for (const item of chart.ranked) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.province = item.name;
+        button.title = item.name + " · " + format(item.records) + " 条有效记录";
+        button.style.setProperty("--share", 100 * Math.abs(item.value) / max + "%");
+        button.style.setProperty("--shade", item.color);
+        button.innerHTML = "<span>" + html(item.name) + "</span><strong>" + html(legendNumber(item.value)) + "</strong>";
+        button.addEventListener("click", () => {
+          selectedProvince = provinceSelect.value = item.name;
+          showProvince();
+          drill.scrollIntoView({ block: "nearest" });
+        });
+        list.append(button);
+      }
+      if (chart.ranked.some(item => item.value < 0)) hint.textContent += "。条长表示绝对值";
+      ranking.append(heading, hint, list);
+    }
+
     function showProvince() {
+      for (const button of ranking.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(selectedProvince === button.dataset.province));
+      }
       const detail = provinceChart?.provinceDetails(selectedProvince);
       drillDetail.hidden = !detail;
       if (!detail) { drillDetail.replaceChildren(); return; }
@@ -1134,7 +1236,8 @@
       const locked = legendMode.value === "lock";
       const range = domain && (domain[0] === domain[1] ? String(legendNumber(domain[0])) : legendLabels(domain).join("–"));
       legendSummary.textContent = range ? (locked ? "已锁定 " : "当前范围 ") + range :
-        (locked ? "有有效的省域汇总后锁定色阶。" : "色阶按当前省域汇总值计算。");
+        (locked ? "首次绘图后锁定色阶。" : "色阶按当前省域汇总值计算。");
+      if (range) legendSummary.textContent += " · 蓝色越深，汇总值越大。白色表示没有有效记录。";
     }
 
     provinceSelect.addEventListener("change", () => { selectedProvince = provinceSelect.value; showProvince(); });
@@ -1204,6 +1307,7 @@
       chartNode.hidden = false;
       provinceChart = null;
       drill.hidden = true;
+      showIssues();
       delete chartNode.dataset.chartType;
       status.textContent = "正在计算图表…";
       let chosen;
@@ -1240,12 +1344,12 @@
           local("./vendor/echarts-5.6.0.min.js", "echarts"),
           chinaMode ? local("./assets/china-provinces.js", "DataBeautyChinaProvinces") :
             mapCharts.has(config.type) ? local("./assets/world.js", "DataBeautyWorld") : null,
-          chinaMode ? local("./geo-china.js", "DataBeautyGeoChina") : null,
-          chinaMode ? local("./assets/china-cities.js", "DataBeautyChinaCities") : null,
         ]);
         if (current !== renderSerial) return;
         if (geography && !engine.getMap(mapId)) engine.registerMap(mapId, provinceMode ? chinaGeography().provinceGeometry(geography) : geography);
         const data = buildChart(chosen, config, columns, geography);
+        showRanking(data);
+        showIssues(data.issues);
         chartNode.dataset.mapStyle = provinceMode ? "province" : "";
         if (!plot) {
           plot = engine.init(chartNode, null, { renderer: "canvas" });
@@ -1288,6 +1392,8 @@
       } catch (error) {
         if (current !== renderSerial) return;
         chartNode.hidden = true;
+        showRanking(null);
+        showIssues(error.issues);
         status.textContent = error.message;
         if (!chosen) {
           find("[data-plot-preview]").replaceChildren();

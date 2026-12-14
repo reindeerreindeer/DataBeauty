@@ -26,6 +26,8 @@
   <link rel="stylesheet" href="./cross-source.css">
   <link rel="stylesheet" href="./workflow.css">
   <script src="./core.js" defer></script>
+  <script src="./assets/china-cities.js" defer></script>
+  <script src="./geo-china.js" defer></script>
   <script src="./dashboard.js" defer></script>
   <script src="./report-analysis.js" defer></script>
   <script src="./reports.js" defer></script>
@@ -105,7 +107,7 @@
 
     <section id="workspace" class="module" aria-labelledby="workspace-title">
       <div class="module-heading">
-        <div><h2 id="workspace-title">数据工作台</h2><p>选择数据类型，从样本概览开始。处理结果可另存，原文件保持不变。</p></div>
+        <div><h2 id="workspace-title">数据工作台</h2><p>从左侧选择数据，先核对样本和字段，再配置处理。保留原文件，结果可另存为新数据集。</p></div>
       </div>
 
       <div class="workspace-grid">
@@ -136,7 +138,7 @@
 
     <section id="dashboard" class="module" aria-labelledby="dashboard-title">
       <div class="module-heading">
-        <div><h2 id="dashboard-title">数据大屏</h2><p>挑选行列，绑定图表字段，查看时序、地图和分组统计。</p></div>
+        <div><h2 id="dashboard-title">数据大屏</h2><p>选择数据源，系统会推荐图表。试试把城市拖到行字段、金额拖到数值，比较各地合计。</p></div>
       </div>
       <div id="dashboard-explorer"></div>
       <details class="dashboard-summary">
@@ -156,7 +158,7 @@
       <section id="cross-source" class="advanced-section" aria-label="跨表配对"></section>
       <section id="media" class="advanced-section" aria-labelledby="media-title">
         <div class="advanced-heading module-heading">
-          <div><h3 id="media-title">媒体对齐</h3><p>用同一时间轴预览时序、音视频与字幕，校正媒体时间偏移。</p></div>
+          <div><h3 id="media-title">媒体对齐</h3><p>选择同一次采集的轨道，找到共同事件并调整偏移。再回放开头、中段和结尾，检查是否仍有时间差。</p></div>
           <button type="button" class="button secondary small" data-demo="media" title="导入声振示例，练习校正偏移">导入示例数据</button>
         </div>
         <div class="panel media-panel">
@@ -194,7 +196,7 @@
 
       <section id="experiment" class="advanced-section" aria-labelledby="experiment-title">
         <div class="advanced-heading module-heading">
-          <div><h3 id="experiment-title">分类实验</h3><p>在同一批辅助模态缺失的留出数据上，比较主模态基线、特征补全和知识蒸馏。</p></div>
+          <div><h3 id="experiment-title">分类实验</h3><p>选择标签和各模态特征，先划分训练集和测试集。遮蔽辅助模态后，在同一批测试样本上比较基线、特征补全与知识蒸馏。</p></div>
           <button type="button" class="button secondary small" data-demo="experiment">导入示例数据</button>
         </div>
         <div class="panel experiment-panel">
@@ -226,7 +228,7 @@
 
     <section id="reports" class="module" aria-labelledby="reports-title">
       <div class="module-heading">
-        <div><h2 id="reports-title">诊断报告</h2><p>选择要检查的数据，预览异常、证据图表和处理建议，再下载 Word 或 HTML。</p></div>
+        <div><h2 id="reports-title">诊断报告</h2><p>勾选数据和需要的章节，生成报告后先看优先级总览，再点选问题查看依据。可下载 Word 或 HTML。</p></div>
       </div>
       <div id="report-tools"></div>
     </section>

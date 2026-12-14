@@ -143,6 +143,7 @@
   text-decoration: none; color: inherit; border-top: 1px solid var(--line); padding: 12px 4px; font-size: .88rem;
 }
 .report-tools .report-priority-link small { display: block; margin: 2px 0; }
+.report-tools .report-first-action { display: block; margin-top: .36rem; color: #285181; }
 .report-tools .report-detail-arrow { font-size: 1.15rem; color: #205a68; }
 .report-tools .report-priority-link:hover, .report-tools .report-assessment:target { background: var(--fog); }
 .report-tools .report-assessment:target { outline: 2px solid var(--line-strong); outline-offset: 2px; }

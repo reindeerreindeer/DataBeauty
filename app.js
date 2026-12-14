@@ -235,9 +235,9 @@
     }
     const detail = problems.slice(0, 5).join("；");
     const scannedRows = added.reduce((sum, asset) => sum + (asset.indexed?.summary.rowCount ?? asset.corpus?.profile.rows ?? 0), 0);
-    const summary = (added.length ? "已导入 " + added.length + " 项数据。" : "") +
+    const summary = (added.length ? "已导入 " + added.length + " 项数据，可在「已导入数据」中切换。" : "") +
       (scannedRows ? "流式扫描 " + integer.format(scannedRows) + " 条记录。" : "") +
-      (problems.length ? "有 " + problems.length + " 项未导入。 " + detail : "");
+      (problems.length ? "有 " + problems.length + " 项未导入。" + (problems.length > 5 ? "以下为前 5 项。" : "") + detail : "");
     notice("import-status", summary, problems.length > 0);
     if (added.length && !problems.length) $("workspace").scrollIntoView({ block: "start", behavior: "smooth" });
   }
