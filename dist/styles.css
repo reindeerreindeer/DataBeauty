@@ -80,9 +80,8 @@ h4 { font-size: 1rem; }
 .main-nav a[href="#advanced"] { --nav-tint: var(--lagoon); }
 .main-nav a[href="#reports"] { --nav-tint: var(--peach); }
 .main-nav .nav-dashboard { --nav-tint: var(--sky); border-color: var(--line-strong); background: var(--sky); color: var(--ink); }
-.privacy-note { display: inline-flex; justify-self: end; gap: 7px; align-items: center; border: 1px solid var(--line); padding: 4px 10px; font-size: .84rem; font-weight: 650; background: var(--fog); white-space: nowrap; }
-.lock-icon { position: relative; display: block; width: 13px; height: 10px; color: var(--green); border: 1.5px solid currentColor; border-radius: 3px; margin-top: 5px; }
-.lock-icon::before { content: ""; position: absolute; width: 7px; height: 7px; left: 1.5px; top: -6px; border: 1.5px solid currentColor; border-radius: 5px 5px 0 0; }
+.github-link { display: inline-flex; justify-self: end; gap: 7px; align-items: center; min-height: 38px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: .875rem; font-weight: 650; background: var(--fog); white-space: nowrap; text-decoration: none; }
+.github-link svg { flex: none; }
 
 .hero {
   position: relative;
@@ -305,8 +304,9 @@ h4 { font-size: 1rem; }
 }
 
 @media (max-width: 940px) {
-  .header-inner { grid-template-columns: 1fr auto; min-height: 68px; }
-  .privacy-note { display: none; }
+  .header-inner { grid-template-columns: minmax(0, 1fr) auto; min-height: 68px; padding-block: 8px; gap: 4px 7px; }
+  .main-nav { grid-column: 1 / -1; grid-row: 2; }
+  .github-link { grid-column: 2; grid-row: 1; }
   .main-nav a { padding-inline: 10px; }
 }
 
@@ -369,11 +369,10 @@ h4 { font-size: 1rem; }
   .header-inner { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 7px; padding-block: 7px; }
   .main-nav { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; }
   .main-nav a { flex: 1 0 auto; justify-content: center; min-height: 36px; }
-  .privacy-note { display: inline-flex; padding: 3px 8px; font-size: .76rem; }
+  .github-link { padding: 5px 8px; font-size: .8rem; }
 }
 
 @media (max-width: 350px) {
-  .privacy-note { display: none; }
   .hero .button { padding-inline: 11px; }
 }
 

@@ -420,7 +420,7 @@
           </details>
         </div>
         <div class="actions"><button type="button" class="button primary" data-cross-run>生成配对清单</button>
-          <span class="muted">仅在浏览器中计算，原表保持不变。</span></div>
+          <span class="muted">确认配置后运行，结果可另存为数据集。</span></div>
       </div>
       <p class="cross-status muted" data-cross-status role="status"></p>
       <section data-cross-result hidden>

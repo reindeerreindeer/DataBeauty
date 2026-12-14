@@ -1284,7 +1284,7 @@
         number("sequenceLength", "编码长度（补齐／截断）", 1, 4096) +
         number("vocabSize", "词表上限（另加 2 特殊项）", 1, 50000) +
         choice("sentimentEngine", "情感分析方法", [["rules", "词语与否定规则"], ["neural", "本地中英文短评模型"]]) + '</div>' +
-        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行从本站读取约 99 KiB 权重，文本在浏览器内计算。' +
+        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行需加载约 99 KiB 模型权重。' +
         '模型最多读取前 256 个中文字或英文词，输出正向、中性、负向分值。<a href="./models/MODELS.html" target="_blank" rel="noopener">模型与训练数据说明</a></p>' +
         '<details class="ti-expand"><summary>清洗规则</summary><div class="ti-checks">' +
         check("controls", "移除控制字符") + check("collapse", "合并连续空白") + check("lowercase", "转小写") +
@@ -1332,7 +1332,7 @@
         choice("channels", "图像与张量通道", [["rgb", "RGB 三通道"], ["grayscale", "灰度单通道"]]) +
         choice("normalization", "张量归一化", [["unit", "缩放到 [0, 1]"], ["signed", "缩放到 [-1, 1]"], ["standard", "逐图逐通道 z 分数"]]) +
         '</div><div class="ti-checks">' + checkField(imageDefaults, "flip", "水平翻转") + '</div>' +
-        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行从本站读取约 0.8 KiB 权重，图像在浏览器内计算。' +
+        '<p class="ti-note ti-model-note" data-ti-model-note hidden>首次运行需加载约 0.8 KiB 模型权重。' +
         '适用于轻度至中度颗粒噪声，请对照细节与纹理。<a href="./models/MODELS.html" target="_blank" rel="noopener">模型与训练数据说明</a></p>' +
         '<p class="ti-note">亮度拉伸以缩放、旋转后的可见像素计算黑白点（按透明度加权）。像素先降噪再拉伸，然后调整对比度和亮度。</p>' +
         '<details class="ti-expand"><summary>图像增强</summary><div class="ti-fields">' +
@@ -1532,7 +1532,7 @@
           if (!Inference) throw new Error("本地模型组件加载失败，请刷新页面后重试。");
           model = await Inference.load(isText ? "sentiment" : "denoise");
           if (!current()) return;
-          status("正在浏览器内运行" + label + "模型…");
+          status("正在运行" + label + "模型…");
           await nextFrame();
           if (!current()) return;
         }

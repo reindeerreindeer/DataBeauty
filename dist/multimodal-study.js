@@ -477,7 +477,7 @@
       '<label class="field">选择来源数据行<select data-study-query>' + r.rows.map(x =>
         '<option value="' + x.row + '"' + (x === first ? " selected" : "") + '>第 ' + x.row + ' 行 · ' + x.verdict + '</option>').join("") +
       '</select></label><div data-study-candidates></div>' +
-      '<details data-study-media-review><summary>并排复核原配与候选 · 仅在本机查看</summary>' +
+      '<details data-study-media-review><summary>并排复核原配与候选</summary>' +
       '<p class="study-note">预览可能含敏感内容。这里只读取已导入的媒体，未导入文件时列出参与计算的特征与对齐时刻。' +
       (cfg.simulated ? '示例中交换的是第 49、50 行的模拟音频特征，原始录音仍在各自的行。' : '') + '</p>' +
       '<label class="field">对照候选<select data-study-media-choice></select></label><div class="study-review-grid" data-study-review-grid></div></details></details>' +
