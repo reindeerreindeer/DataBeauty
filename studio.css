@@ -56,8 +56,8 @@ body { background: #e5eef8; }
   background: #dce9f8;
   box-shadow: none;
 }
-.privacy-note { color: #3e5f83; background: #e7f0fa; border: 1px solid #c3d5e9; border-radius: 50px; }
-.lock-icon { color: #456a97; }
+.github-link { color: #305686; background: #edf4fd; border-color: #c3d5e9; }
+.github-link:hover { color: #1e416b; background: #dce9f9; border-color: #9dbbdf; }
 .site-header :focus-visible { outline-color: var(--accent); }
 
 .brand { position: relative; }
@@ -110,7 +110,7 @@ body { background: #e5eef8; }
   padding-inline: 0;
   background: none;
 }
-.hero-copy > p:not(.import-status) { color: #e0ebfa; max-width: 32rem; }
+.hero-copy > p:not(.import-status) { color: #e0ebfa; max-width: 32rem; text-wrap: balance; }
 .hero-actions { gap: 10px; }
 .hero .button { min-height: 44px; padding-inline: 14px; border: 1px solid #9ab3d2; box-shadow: none; }
 .hero .button.primary { background: #315f99; border-color: #87a9d2; color: #fff; }

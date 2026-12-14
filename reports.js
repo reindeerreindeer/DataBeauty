@@ -558,7 +558,7 @@
       switch (chapter.kind) {
         case "scope":
           data = { overview: true, plots: [], paragraphs: ["本次选择 " + count(selected.length) +
-            " 个文件或工作表。报告由浏览器在本地计算。计数以各表列出的分母为准，破折号表示无法计算或未取得数据。"], tables: [{
+            " 个文件或工作表。计数以各表列出的分母为准，破折号表示无法计算或未取得数据。"], tables: [{
             caption: "所选数据", headers: ["数据来源", "类型", "大小（字节）", "来源说明"],
             rows: inventory(selected, merged),
           }] };
