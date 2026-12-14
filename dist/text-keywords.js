@@ -4,7 +4,11 @@
   const defaults = {
     stopwordPreset: "mixed", customStopwords: "", protectedKeywords: "", applyStopwordsToModel: false,
     keywordMinLength: 2, keywordMinFrequency: 1, keywordLimit: 50, keywordExcludeNumbers: true,
+    keywordWeight: "count", keywordMinDocuments: 1, keywordAliases: "", cloudShape: "wide", cloudBackground: "white",
   };
+  const weights = { count: "出现次数", documents: "覆盖记录数", tfidf: "TF-IDF 总权重" };
+  const score = ({ count, documents }, mode, records) => mode === "documents" ? documents :
+    mode === "tfidf" ? count * (1 + Math.log((1 + records) / (1 + documents))) : count;
   const presets = { mixed: "中英文常用词", zh: "中文常用词", en: "英文常用词", none: "仅自定义词表" };
   const chinese = (
     "的 地 得 了 着 过 是 有 无 在 把 被 让 向 往 给 从 到 对 于 与 和 及 或 而 并 但 则 若 如 就 都 也 又 " +
@@ -66,27 +70,84 @@
         (!offset || joined[start + offset]) && !marked?.[start + offset]));
   }
 
+  function parseAliases(source) {
+    const aliases = new Map();
+    for (const [i, line] of String(source ?? "").split(/\r?\n/).entries()) {
+      if (!line.trim()) continue;
+      const [label, values, ...more] = normalized(line).split("=").map(s => s.trim());
+      const terms = values?.split(/[|、,，]/).map(normalized).filter(Boolean);
+      if (more.length || !terms?.length || !label || !wordLength(label)) {
+        throw new Error("同义词第 " + (i + 1) + " 行格式有误，请按「标准词=写法一|写法二」填写。");
+      }
+      for (const token of [label, ...terms]) {
+        if (aliases.has(token) && aliases.get(token) !== label) throw new Error("同义词「" + token + "」对应多个标准词，请只保留一组。");
+        aliases.set(token, label);
+      }
+    }
+    return aliases;
+  }
+
+  // Explicit Chinese phrases may span a different set of Intl.Segmenter boundaries in context.
+  function phraseSegmenter(items, fallback) {
+    const trie = new Map();
+    for (const term of items) {
+      if (!/^\p{Script=Han}{2,80}$/u.test(term)) continue;
+      let node = trie;
+      for (let i = 0; i < term.length; i++) {
+        if (!node.has(term[i])) node.set(term[i], new Map());
+        node = node.get(term[i]);
+      }
+      node.end = true;
+    }
+    if (!trie.size) return fallback;
+    return function* (text) {
+      function* rest(start, end) {
+        for (const part of fallback(text.slice(start, end))) yield { segment: part.segment, index: start + part.index };
+      }
+      let start = 0;
+      for (let i = 0; i < text.length; i++) {
+        let node = trie, last = i;
+        for (let j = i; j < text.length && (node = node.get(text[j])); j++) if (node.end) last = j + 1;
+        if (last === i) continue;
+        if (start < i) yield* rest(start, i);
+        yield { segment: text.slice(i, last), index: i };
+        start = last;
+        i = last - 1;
+      }
+      if (start < text.length) yield* rest(start, text.length);
+    };
+  }
+
   function create(settings, wordSegments) {
     const { stopwordPreset, keywordMinLength, keywordMinFrequency, keywordLimit } = settings;
+    const { keywordWeight = "count", keywordMinDocuments = 1 } = settings;
+    if (!Object.hasOwn(weights, keywordWeight) || !Number.isSafeInteger(keywordMinDocuments) || keywordMinDocuments < 1) {
+      throw new Error("请选择词云权重，最低覆盖记录数需为正整数。");
+    }
     if (!Object.hasOwn(presets, stopwordPreset)) throw new Error("请选择有效的停用词预设。");
     if (![keywordMinLength, keywordMinFrequency, keywordLimit].every(value => Number.isSafeInteger(value) && value >= 1) ||
         keywordLimit > 100) throw new Error("最短词长、最低词频和词云词数须为正整数，词云最多 100 项。");
     const custom = new Set(splitList(settings.customStopwords));
     const protectedTerms = new Set(splitList(settings.protectedKeywords));
+    const aliases = parseAliases(settings.keywordAliases);
     const stops = [
       ...(["mixed", "zh"].includes(stopwordPreset) ? chinese : []),
       ...(["mixed", "en"].includes(stopwordPreset) ? english : []), ...custom,
     ];
-    const stopRules = wordRules(stops, wordSegments);
-    const protectedRules = wordRules(protectedTerms, wordSegments);
+    const segment = phraseSegmenter(protectedTerms, phraseSegmenter([...aliases.keys(), ...custom], wordSegments));
+    const stopRules = wordRules(stops, segment);
+    const protectedRules = wordRules(protectedTerms, segment);
+    const aliasRules = wordRules(aliases.keys(), segment);
+    const examples = new Map();
+    let combined = 0;
     const frequencies = new Map();
     const excluded = new Map();
     let records = 0;
     let stopTokens = 0, shortTokens = 0, numberTokens = 0;
     let scannedTokens = 0;
 
-    function scan(text, keep, remove) {
-      const spans = Array.from(wordSegments(text));
+    function scan(text, keep, remove, useAliases = false) {
+      const spans = Array.from(segment(text));
       const keys = spans.map(({ segment }) => normalized(segment));
       const endOf = ({ index, segment }) => index + segment.length;
       const joined = spans.map(({ index }, i) => !i || phraseGap.test(text.slice(endOf(spans[i - 1]), index)));
@@ -104,8 +165,17 @@
       for (let i = 0; i < keys.length;) {
         const allowed = protectedPositions.get(i);
         if (allowed) {
-          keep(allowed.label, allowed.keys.length, true);
+          keep(allowed.label, allowed.keys.length, true, spans[i].index, endOf(spans[i + allowed.keys.length - 1]));
           i += allowed.keys.length;
+          continue;
+        }
+        const alias = useAliases && match(aliasRules, keys, joined, i, marked);
+        if (alias && !custom.has(alias.label)) {
+          const label = aliases.get(alias.label);
+          if (label !== alias.label) combined++;
+          if (custom.has(label) && !protectedTerms.has(label)) remove(label, alias.keys.length);
+          else keep(label, alias.keys.length, protectedTerms.has(label), spans[i].index, endOf(spans[i + alias.keys.length - 1]));
+          i += alias.keys.length;
           continue;
         }
         const stop = match(stopRules, keys, joined, i, marked);
@@ -113,7 +183,7 @@
           remove(stop.label, stop.keys.length, spans[i].index, endOf(spans[i + stop.keys.length - 1]));
           i += stop.keys.length;
         } else {
-          keep(keys[i], 1, false);
+          keep(keys[i], 1, false, spans[i].index, endOf(spans[i]));
           i++;
         }
       }
@@ -123,8 +193,9 @@
     function add(text) {
       records++;
       const present = new Set();
-      const content = String(text ?? "").replace(/\[(?:EMAIL|MOBILE|URL)\]/giu, "\n");
-      scannedTokens += scan(content, (key, count, protectedTerm) => {
+      // Keep UTF-16 offsets aligned with the redacted excerpts, including for aliases.
+      const content = String(text ?? "").replace(/\[(?:EMAIL|MOBILE|URL)\]/giu, match => "\n".repeat(match.length));
+      scannedTokens += scan(content, (key, count, protectedTerm, start, end) => {
         if (!protectedTerm && settings.keywordExcludeNumbers && !/\p{L}/u.test(key)) {
           numberTokens += count;
           return;
@@ -137,12 +208,16 @@
         const term = frequencies.get(key);
         term.count++;
         term.protectedTerm ||= protectedTerm;
-        if (!present.has(key)) term.documents++;
+        if (!present.has(key)) {
+          term.documents++;
+          if (!examples.has(key)) examples.set(key, []);
+          if (term.documents <= 3) examples.get(key).push([records - 1, start, end]);
+        }
         present.add(key);
       }, (key, count) => {
         stopTokens += count;
         increment(excluded, key);
-      });
+      }, true);
     }
 
     function filterModel(text) {
@@ -160,9 +235,12 @@
     }
 
     function summary() {
-      const ranked = [...frequencies.values()].sort(byFrequency);
-      const accepted = ranked.filter(item => item.protectedTerm || item.count >= keywordMinFrequency);
+      const ranked = [...frequencies.values()].sort((a, b) =>
+        score(b, keywordWeight, records) - score(a, keywordWeight, records) || byFrequency(a, b));
+      const accepted = ranked.filter(item => item.protectedTerm ||
+        item.count >= keywordMinFrequency && item.documents >= keywordMinDocuments);
       return {
+        weight: keywordWeight, combined, examples: new Map(accepted.slice(0, keywordLimit).map(item => [item.token, examples.get(item.token)])),
         records, scannedTokens, stopTokens, shortTokens, numberTokens, belowFrequency: ranked.length - accepted.length,
         preset: presets[stopwordPreset], customCount: custom.size, protectedCount: protectedTerms.size,
         terms: accepted.map(({ token, count, documents }) => ({ token, count, documents })),
@@ -170,64 +248,101 @@
       };
     }
 
-    return { add, filterModel, summary };
+    return { add, filterModel, summary, segment: phraseSegmenter(protectedTerms, wordSegments) };
   }
 
-  function drawCloud(canvas, terms) {
-    const width = canvas.width = 1200;
-    const height = canvas.height = 640;
+  const fontFamily = '"Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif';
+  const palette = ["#0e3579", "#1464be", "#087896", "#315b97", "#1b80c4", "#2b4785", "#006993"];
+  const frame = options => ({ width: 2400, height: options.cloudShape === "square" ? 2400 : 1440 });
+
+  function drawCloud(canvas, terms, options = {}) {
+    const { width, height } = frame(options);
+    canvas.width = width;
+    canvas.height = height;
     const g = canvas.getContext("2d");
     if (!g || !terms.length) return [];
-    const palette = ["#183b59", "#2a5495", "#406e79", "#49658c", "#386389"];
-    const top = Math.log1p(terms[0].count);
-    const bottom = Math.log1p(terms.at(-1).count);
     const ranked = terms.slice(0, 100);
-    const grid = [];
-    for (let y = 28; y <= height - 28; y += 12) {
-      for (let x = 30; x <= width - 30; x += 12) {
-        grid.push({ x, y, d: ((x - width / 2) / 1.65) ** 2 + (y - height / 2) ** 2 });
+    const sizes = ranked.map(term => Math.log1p(score(term, options.keywordWeight, options.records)));
+    const top = Math.max(...sizes), bottom = Math.min(...sizes);
+    const font = size => "700 " + size + "px " + fontFamily;
+    g.textAlign = "center";
+    g.textBaseline = "alphabetic";
+    g.font = font(100);
+    const candidates = ranked.map((term, i) => {
+      const emphasis = top === bottom ? .42 : (sizes[i] - bottom) / (top - bottom);
+      const factor = 1 + 2.15 * Math.pow(emphasis, .82);
+      return { term, factor, aspect: Math.max(.4, g.measureText(term.token).width / 100) };
+    });
+    // Estimate the space needed before placement. Refit the whole cloud if the tail does not fit.
+    const area = candidates.reduce((total, item) => total + item.aspect * item.factor ** 2, 0);
+    const base = Math.sqrt(width * height * .65 / area);
+    const margin = 38, step = 13;
+    const spots = [];
+    for (let y = 0; y <= height / 2; y += step) for (let x = 0; x <= width / 2; x += step) {
+      const d = (x / width) ** 2 + (y / height) ** 2;
+      for (const sx of x ? [-1, 1] : [0]) for (const sy of y ? [-1, 1] : [0]) {
+        spots.push({ x: width / 2 + sx * x, y: height / 2 + sy * y, d });
       }
     }
-    grid.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
-    const font = (size) => '700 ' + size + 'px "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif';
-    g.textAlign = "center";
-    g.textBaseline = "middle";
+    spots.sort((a, b) => a.d - b.d);
     let drawn = [];
-
-    for (const scale of [1, 0.86, 0.72, 0.6]) {
+    for (const scale of [1, .91, .82, .73, .64, .54]) {
       const layout = [];
-      for (const { token, count, documents } of ranked) {
-        const weight = top === bottom ? 0.34 : (Math.log1p(count) - bottom) / (top - bottom);
-        let size = Math.round((26 + 60 * weight ** 0.8) * scale);
+      let startAt = 0;
+      for (const [index, { term, factor, aspect }] of candidates.entries()) {
+        const ideal = Math.min(390, base * factor, (width - margin * 3) / aspect);
+        const size = Math.max(32, Math.round(ideal * scale));
         g.font = font(size);
-        const measure = g.measureText(token);
-        if (measure.width > width - 72) size = Math.max(11, Math.floor(size * (width - 72) / measure.width));
-        g.font = font(size);
-        const metrics = g.measureText(token);
-        const halfWidth = Math.max(metrics.width / 2, metrics.actualBoundingBoxLeft ?? 0, metrics.actualBoundingBoxRight ?? 0) + 7;
-        const halfHeight = Math.max(size * 0.575, metrics.actualBoundingBoxAscent ?? 0, metrics.actualBoundingBoxDescent ?? 0) + 4;
-        const spot = grid.find(({ x, y }) =>
-          x - halfWidth >= 22 && x + halfWidth <= width - 22 && y - halfHeight >= 22 && y + halfHeight <= height - 22 &&
-          layout.every(other => Math.abs(x - other.x) >= halfWidth + other.halfWidth ||
-            Math.abs(y - other.y) >= halfHeight + other.halfHeight));
-        if (spot) layout.push({
-          x: spot.x, y: spot.y, halfWidth, halfHeight, size, token, count, documents,
-        });
+        const m = g.measureText(term.token);
+        const ascent = m.actualBoundingBoxAscent ?? size * .85;
+        const descent = m.actualBoundingBoxDescent ?? size * .2;
+        const halfWidth = Math.ceil(Math.max(m.width / 2, m.actualBoundingBoxLeft || 0, m.actualBoundingBoxRight || 0)) + 12;
+        const halfHeight = Math.ceil(Math.max(size * .72, ascent + descent) / 2) + 12;
+        if (halfWidth * 2 > width - margin * 2) continue;
+        let spot;
+        for (let k = startAt; k < spots.length; k++) {
+          const pt = spots[k];
+          if (pt.x - halfWidth < margin || pt.x + halfWidth > width - margin ||
+              pt.y - halfHeight < margin || pt.y + halfHeight > height - margin) continue;
+          if (layout.some(o => Math.abs(pt.x - o.x) < halfWidth + o.halfWidth &&
+            Math.abs(pt.y - o.y) < halfHeight + o.halfHeight)) continue;
+          spot = pt;
+          break;
+        }
+        if (!spot) continue;
+        layout.push({ ...term, x: spot.x, y: spot.y, baseline: spot.y + (ascent - descent) / 2,
+          halfWidth, halfHeight, size, color: palette[index % palette.length] });
+        // A point already inside an occupied rectangle can never host a later word.
+        while (startAt < spots.length && layout.some(o => Math.abs(spots[startAt].x - o.x) < o.halfWidth &&
+          Math.abs(spots[startAt].y - o.y) < o.halfHeight)) startAt++;
       }
-      if (layout.length >= drawn.length) drawn = layout;
+      if (layout.length > drawn.length) drawn = layout;
       if (drawn.length === ranked.length) break;
     }
-    g.fillStyle = "#f8fbff";
-    g.fillRect(0, 0, width, height);
-    for (const [index, term] of drawn.entries()) {
+    if (options.cloudBackground !== "transparent") {
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, width, height);
+    }
+    for (const term of drawn) {
       g.font = font(term.size);
-      g.fillStyle = palette[index % palette.length];
-      g.fillText(term.token, term.x, term.y);
+      g.fillStyle = term.color;
+      g.fillText(term.token, term.x, term.baseline);
     }
     return drawn;
   }
 
-  const api = { defaults, presets, create, drawCloud };
+  function cloudSvg(terms, options) {
+    const { width, height } = frame(options);
+    const escape = text => String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height +
+      '" viewBox="0 0 ' + width + ' ' + height + '" text-anchor="middle" font-family="' + escape(fontFamily) + '" font-weight="700">' +
+      (options.cloudBackground === "transparent" ? "" : '<rect width="100%" height="100%" fill="#fff"/>') +
+      terms.map(t => '<text x="' + t.x + '" y="' + t.baseline + '" fill="' + t.color + '" font-size="' + t.size +
+        '" textLength="' + (t.halfWidth * 2 - 24) + '" lengthAdjust="spacingAndGlyphs">' + escape(t.token) + '</text>').join("") + '</svg>';
+  }
+
+  const api = { defaults, presets, weights, score, create, drawCloud, cloudSvg, splitList };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.DataBeautyTextKeywords = api;
 })(globalThis);

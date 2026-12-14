@@ -521,7 +521,7 @@
     if (!root.document || !plot) return null;
     const canvas = root.document.createElement("canvas");
     if (plot.type === "wordcloud") {
-      const placed = root.DataBeautyTextKeywords?.drawCloud(canvas, plot.terms || []);
+      const placed = root.DataBeautyTextKeywords?.drawCloud(canvas, plot.terms || [], plot.options);
       return placed?.length ? { title: plot.title || "词云", dataUrl: canvas.toDataURL("image/png"),
         width: canvas.width, height: canvas.height } : null;
     }

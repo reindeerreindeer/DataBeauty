@@ -32,13 +32,19 @@
       for (const [position, item] of (section.assessments ?? []).entries()) {
         counts[item.level]++;
         items.push({ level: item.level, label: item.label, heading: section.heading + (section.stepId ? " · " + section.stepId : ""), title: item.title, evidence: item.evidence,
-          target: "db-check-" + index + "-" + position });
+          ...(item.action ? { action: item.action } : {}), target: "db-check-" + index + "-" + position });
       }
     }
-    return { counts, total: items.length, items: items.sort(byLevel).slice(0, 6),
+    const seen = new Set();
+    for (const item of items) {
+      const key = item.level + "\n" + item.heading;
+      item.repeat = seen.has(key);
+      seen.add(key);
+    }
+    return { counts, total: items.length, items: items.sort((a, b) => byLevel(a, b) || Number(a.repeat) - Number(b.repeat)).slice(0, 6),
       summary: Object.keys(counts).map(level => labels[level] + " " + count(counts[level]) + " 项").join(" · "),
       note: items.length ? "按所选诊断发现汇总。暂缓仅针对列出的操作。优先核验表示命中筛查规则，原因仍需验证。" +
-        (items.length > 6 ? "下列前 6 项按优先级、章节顺序排列，其余见各章。" : "") :
+        (items.length > 6 ? "先列 6 项，同一优先级优先展示不同章节的首项，其余见各章。" : "") :
         "所选小节没有可汇总的判断。可在对应章节勾选「诊断发现」查看核验依据。" };
   }
 
@@ -120,6 +126,132 @@
       "每条序列的时间单位明确、重复时标有处置规则。在线预测只使用当时可见的历史记录。");
   }
 
+  function rowCoverage(data, asset) {
+    const { columns } = asset.profile;
+    const { rows } = asset.table;
+    const n = rows.length;
+    if (!asset.profile.missingCells || !n) return;
+    const isMissing = (commonJS ? require("./diagnostics.js") : root.DataBeautyDiagnostics).isMissing;
+    const patterns = new Map();
+    const numeric = columns.flatMap((c, i) => c.type === "number" ? [i] : []);
+    let complete = 0, joint = 0, usable = 0;
+    const retained = [];
+    rows.forEach((row, index) => {
+      const gaps = [];
+      let numericGap = false;
+      columns.forEach((c, i) => {
+        if (c.missing && isMissing(row[i], c.type)) {
+          gaps.push(i);
+          if (c.type === "number") numericGap = true;
+        }
+      });
+      if (!numericGap) usable++;
+      if (!gaps.length) { complete++; retained.push(index); return; }
+      if (gaps.length > 1) joint++;
+      const key = gaps.join(",");
+      if (!patterns.has(key)) patterns.set(key, { gaps, n: 0, examples: [] });
+      const pattern = patterns.get(key);
+      pattern.n++;
+      if (pattern.examples.length < 4) pattern.examples.push(index + 1);
+    });
+    const ranked = [...patterns.values()].sort((a, b) => b.n - a.n);
+    if (!ranked.length) return;
+    data.tables.push(table("同一行内的缺失组合（互斥，最多 8 种）",
+      ["缺失字段", "行数", "占全表", "原始行号示例"], ranked.slice(0, 8).map(({ gaps, n: lost, examples }) =>
+        [gaps.slice(0, 8).map(i => columns[i].name).join("、") + (gaps.length > 8 ? " 等 " + gaps.length + " 列" : ""),
+          lost, rate(lost / n), examples.join("、")])));
+    const keep = [["全部行", n], ...(numeric.length && numeric.length < columns.length ? [["数值列完整", usable]] : []), ["所有列完整", complete]];
+    data.plots.push(bars("不同完整性要求下保留的行数", keep.map(t => t[0]), keep.map(t => t[1]), "行"));
+    const shifts = [];
+    if (complete >= 2) for (const i of numeric) {
+      const observed = rows.map(row => Core.toNumber(row[i])).filter(Number.isFinite);
+      if (observed.length <= complete) continue;
+      const scale = observed.reduce((m, v) => Math.max(m, Math.abs(v)), 0) || 1;
+      const before = observed.reduce((s, v) => s + v / scale, 0) / observed.length;
+      const after = retained.reduce((s, j) => s + Core.toNumber(rows[j][i]) / scale, 0) / complete;
+      const sd = Math.sqrt(observed.reduce((s, v) => s + (v / scale - before) ** 2, 0) / observed.length);
+      if (sd > 0 && Number.isFinite((after - before) / sd)) {
+        shifts.push([columns[i].name, observed.length, before * scale, complete, after * scale, (after - before) / sd]);
+      }
+    }
+    shifts.sort((a, b) => Math.abs(b[5]) - Math.abs(a[5]));
+    if (shifts.length) data.tables.push(table("如果只保留完整行，哪些均值改变最多（前 8 项）",
+      ["数值字段", "原有效行", "原均值", "保留行", "保留后均值", "变化 / 原总体标准差"],
+      shifts.slice(0, 8).map(([name, a, b, c, d, e]) => [name, a, format(b), c, format(d), signed(e)])));
+    const top = shifts[0];
+    assess(data, !complete ? "block" : complete < n * .85 || Math.abs(top?.[5] ?? 0) >= .2 ? "review" : "info",
+      "删除所有含缺失值的行会损失多少样本",
+      "完整行 " + fraction(complete, n) + "，至少两列同时缺失 " + fraction(joint, n) + "。" +
+      (numeric.length ? "若只要求 " + numeric.length + " 个数值字段完整，可用 " + fraction(usable, n) + " 行。" : ""),
+      "按全表删行会排除 " + count(n - complete) + " 行。" + (top ? "「" + top[0] + "」均值将从 " + format(top[2]) +
+      " 变为 " + format(top[4]) + "，偏移 " + signed(top[5]) + " 个原总体标准差。" : ""),
+      "非必填字段、不同采集流程或同批次漏记都可能影响完整行的构成。该比较只模拟删行的结果。",
+      "只把任务必需字段设为必填。先检查最常见缺失组合的原始行，再比较保留标记、分组插补与删除。",
+      "对照各组保留率和关键字段均值。保留率低于 85% 或均值偏移达到 0.2 个标准差时优先复核，这两项是筛查线。");
+  }
+
+  function compareFills(data, asset, options) {
+    const { columns } = asset.profile;
+    const candidates = columns.map((field, index) => ({ ...field, index }))
+      .filter(c => c.type === "number" && c.missing && c.name !== options.temporal?.name && asset.table.rows.length - c.missing >= 10)
+      .sort((a, b) => b.missing - a.missing);
+    const field = candidates[0];
+    if (!field) return;
+    const engine = commonJS ? require("./dataset-tabular.js") : root.DataBeautyTabularWorkbench;
+    const group = options.grouping;
+    const index = group?.mode === "category" && columns[group.groupIndex] && group.groupIndex !== field.index ? group.groupIndex : -1;
+    let study = engine.imputationStudy(asset.table.rows, field.index, index);
+    const grouped = Boolean(index >= 0 && study);
+    if (!study && index >= 0) study = engine.imputationStudy(asset.table.rows, field.index);
+    if (!study) return;
+    const { scores, n, training } = study;
+    const ranked = scores.toSorted((a, b) => a.mae - b.mae);
+    const title = "「" + field.name + "」插补模拟";
+    data.tables.push(table(title + " · 使用相同留出行", ["方法", "拟合行", "核验行", "平均绝对误差", "平均偏差（估计减实测）"],
+      scores.map(s => [s.name, training, n, format(s.mae), signed(s.bias)])));
+    data.plots.push(bars(title + " · 平均绝对误差", scores.map(s => s.name), scores.map(s => s.mae), "原单位"));
+    assess(data, "info", title + "能说明什么",
+      (grouped ? "按「" + columns[index].name + "」分组，组内" : "全表") + "按行序每 5 个有效值遮蔽第 5 个，共 " +
+      count(n) + " 个。各方法仅使用其余观测拟合。" + ranked.map(s => s.name + "误差 " + format(s.mae)).join("，") + "。",
+      (n < 10 ? "核验行数少，结果可能不稳定。" : "") + "这里的平均绝对误差与原字段同单位，不代表 " + count(field.missing) + " 个真实缺失值的误差。",
+      "真实缺失可能集中在特定群体或时段，按行序遮蔽也可能与采集周期重合。",
+      "在实际训练集再次比较相同方法并保留缺失标记。时序预测需按时间留出，只用过去观测拟合。",
+      "在独立留出集比较绝对误差与平均偏差，并检查误差最大的组。此模拟不修改原表。");
+  }
+
+  function locationCoverage(data, asset) {
+    const geo = commonJS ? require("./geo-china.js") : root.DataBeautyGeoChina;
+    const { rows, columns } = asset.table;
+    const { city, province, cityHits, provinceHits } = geo.detectFields(columns.map((c, i) => [i, c]), rows.slice(0, 250));
+    if (city < 0 && province < 0) return;
+    const byCity = city >= 0 && (province < 0 || cityHits >= provinceHits);
+    const issueNames = { missing: "地名空白", ambiguous: "同名待区分", unmatched: "未识别或省市不符" };
+    const issues = [], totals = new Map(), counts = { matched: 0, missing: 0, ambiguous: 0, unmatched: 0 };
+    rows.forEach((row, i) => {
+      const match = byCity ? geo.resolveCity(row[city], row[province]) : geo.resolveProvince(row[province]);
+      counts[match.status]++;
+      if (match.status === "matched") {
+        const name = match.city?.provinceName ?? match.provinceName;
+        totals.set(name, (totals.get(name) ?? 0) + 1);
+      } else if (issues.length < 10) issues.push([i + 1, issueNames[match.status]]);
+    });
+    const summary = [...totals].sort((a, b) => b[1] - a[1]);
+    if (summary.length) {
+      data.tables.push(table("地图覆盖 · 按记录数汇总", ["省级区域", "行数", "占已匹配行", "占全表"],
+        summary.map(([name, n]) => [name, n, rate(n / counts.matched), rate(n / rows.length)])));
+      data.plots.push(bars("地区分布 · 前 10 个省级区域", summary.slice(0, 10).map(r => r[0]), summary.slice(0, 10).map(r => r[1]), "行"));
+    }
+    if (issues.length) data.tables.push(table("地名待核验（前 10 行）", ["原始行号", "原因"], issues));
+    assess(data, issues.length ? "review" : "info", "中国省域地图能覆盖多少记录",
+      "按「" + columns[byCity ? city : province] + "」匹配 " + fraction(counts.matched, rows.length) + " 行，覆盖 " + totals.size +
+      " 个省级区域。空白 " + counts.missing + " 行，同名 " + counts.ambiguous + " 行，未识别或省市不符 " + counts.unmatched + " 行。",
+      summary.length ? "「" + summary[0][0] + "」记录最多，占已匹配行的 " + rate(summary[0][1] / counts.matched) + "。未匹配记录不参与省域着色。" :
+        "暂时无法据此列绘制中国省域图。没有匹配记录的区域不能按零值解读。",
+      "地名别称、同名地区、境外样本或行政层级混用都会影响匹配。按记录计数会受到重复采集影响。",
+      "在表格预处理运行「地名标准化」，核查同名城市及省份。境外数据可选择经纬度或国家名称。",
+      "各地区行数之和应等于成功匹配数。使用其他指标着色时，另核对该指标的有效行数。");
+  }
+
   function tabular(data, asset, options) {
     const indexed = asset.type === "indexed-table";
     const profile = indexed ? asset.indexed.summary : asset.profile;
@@ -143,7 +275,7 @@
     const grouped = data.tables.find(item => item.caption === "分组缺失筛查")?.rows[0];
     if (grouped) {
       const [, field, group, local, overall, gap] = grouped;
-      const [lost, total] = local.split("（")[0].split(" / ").map(Number);
+      const [lost, total] = local.split("（")[0].replace(/,/g, "").split(" / ").map(Number);
       const none = lost === total;
       assess(data, none ? "block" : "review", none ? "「" + field + "」无法在组内估算填充值" : "「" + field + "」缺失集中于特定分组",
         "「" + group + "」缺失 " + local + "，全表 " + overall + "，高 " + gap + " 个百分点。",
@@ -183,6 +315,11 @@
       "均值和方差可能受极端值影响。", "单位混用、真实长尾及录入错误都可能超过上下四分位数外 1.5 倍四分位距的筛查线。",
       "按字段单位和业务范围复查极值，并比较保留原值与稳健缩放两种方案。", "每次截尾均有可追溯的依据，独立留出集同时报告尾部表现。");
     timeChecks(data, options.temporal);
+    if (!indexed && !options.lean && asset.table?.rows?.length) {
+      rowCoverage(data, asset);
+      compareFills(data, asset, options);
+      locationCoverage(data, asset);
+    }
     if (indexed || options.lean) {
       data.paragraphs.push(indexed ? "采用完整文件的索引摘要，不从预览页推断全表。索引未计算全行重复、四分位数或跨表配对。" :
         "使用导入时的全表字段统计。为控制运算量，本节未展开相关矩阵和标签频数。");
@@ -220,9 +357,21 @@
       if (nonempty === 0) assess(data, "block", "没有可分析的正文行", "读到 " + count(lineCount) + " 个行位置，非空行 0 个。",
         "无法统计有效词频或建立文本样本。", "文件可能只含分隔符或读取编码有误。", "在原文件中查找首个非空段并核对编码。", "重新导入后至少有一行可与源文核对。");
       const errors = [], sampled = lean ? Math.min(lines.length, 5000) : lines.length;
+      const rawLines = new Set(), normalized = new Map(), collisions = [];
+      let variantCount = 0;
       let replacements = 0, long = 0;
       for (let i = 0; i < sampled; i++) {
         const line = lines[i];
+        const raw = line.trim();
+        if (raw && !rawLines.has(raw)) {
+          rawLines.add(raw);
+          const key = raw.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+          if (!normalized.has(key)) normalized.set(key, i + 1);
+          else {
+            variantCount++;
+            if (collisions.length < 10) collisions.push([normalized.get(key), i + 1, raw.length]);
+          }
+        }
         let found = 0;
         for (let k = line.indexOf("\ufffd"); k >= 0; k = line.indexOf("\ufffd", k + 1)) found++;
         replacements += found;
@@ -230,6 +379,16 @@
         if (line.length >= 400 && [...line.trim().slice(0, 800)].length >= 400) long++;
       }
       const scope = sampled < lines.length ? "前 " + count(sampled) + " 行" : "已读取的 " + count(sampled) + " 行";
+      if (variantCount) {
+        data.tables.push(table("文本标准化后相同的原始行（前 10 对）", ["首次出现行", "候选行", "候选行长度（UTF-16 单元）"], collisions));
+        assess(data, "review", "统一写法后会合并哪些文本",
+          scope + "中，去除首尾空白后有 " + count(rawLines.size) + " 种非空写法。统一全半角等兼容字符、转小写并合并连续空白后，另有 " +
+          fraction(variantCount, rawLines.size) + " 种写法与其他行相同。",
+          "按统一后的文本去重会降低相同表述的重复计数，也可能合并含义不同的标识。",
+          "大小写、全半角或连续空格会造成差异。型号与代码中的这些差异可能有意义。",
+          "对照表中原始行号，先排除区分大小写的编号和代码，再选择标准化规则。",
+          "保留统一前的文本与行号，复查合并样本，并按同一来源分隔训练和验证数据。");
+      }
       if (lean) data.paragraphs.push("文本总行数和重复数来自导入统计。行长和替换字符检查仅覆盖" + scope + "。");
       if (errors.length) {
         data.tables.push(table("替换字符位置（前 8 处）", ["原始行号", "替换字符数"], errors));
@@ -266,6 +425,16 @@
       const empty = alpha === 1 && light === null;
       const dark = Number.isFinite(light) && light <= .18;
       const bright = Number.isFinite(light) && light >= .88;
+      const bins = info.luminanceBins;
+      if (bins?.length === 10 && bins.every(Number.isFinite)) {
+        const low = bins[0], high = bins[9];
+        data.tables.push(table("亮度分布 · 按缩放像素的不透明度加权", ["亮度区间", "权重占比"],
+          [["低于 0.1", rate(low)], ["0.1 至不足 0.9", rate(Math.max(0, 1 - low - high))], ["0.9 及以上", rate(high)]]));
+        if (low >= .2 && high >= .2) assess(data, "review", "同时检查阴影和高光",
+          "低亮度与高亮度区域的权重占比分别为 " + rate(low) + " 和 " + rate(high) + "，两端均达到 20% 筛查线。",
+          "平均亮度可能居中，继续全图拉伸对比度仍可能抹掉细节。", "背光、黑白图或纯色背景都可能形成这一分布。",
+          "先查看主体边缘，再对照不增强和局部增强的版本。", "以原图复核纹理，比较增强前后两端占比。");
+      }
       const warn = dark || bright || alpha > .05;
       assess(data, empty ? "block" : warn ? "review" : "info", empty ? "抽样画面没有可见像素" : dark ? "核对暗部细节" : bright ? "核对高光细节" : alpha > .05 ? "检查透明背景" : "确认主体与背景可辨",
         "缩放抽样 " + count(pixels) + " 像素，按不透明度加权的平均亮度为 " + format(light) + "，透明或半透明像素占 " + rate(alpha) + "。",
@@ -287,12 +456,39 @@
       if (envelope.length && info.duration > 0) {
         const time = idx => buffer?.length && info.sampleRate > 0
           ? Math.floor(idx * buffer.length / envelope.length) / info.sampleRate : idx * info.duration / envelope.length;
+        const quietRuns = [];
+        let start = -1;
+        for (let i = 0; i <= envelope.length; i++) {
+          if (i < envelope.length && Number.isFinite(envelope[i]) && envelope[i] <= .01) {
+            if (start < 0) start = i;
+          } else if (start >= 0) {
+            quietRuns.push([time(start), time(i), time(i) - time(start)]);
+            start = -1;
+          }
+        }
+        if (quietRuns.length) {
+          quietRuns.sort((a,b) => b[2] - a[2]);
+          data.tables.push(table("连续低能量片段 · 窗口 RMS ≤ 0.01，按时长列前 5 段", ["起点（秒）", "终点（秒）", "估计时长（秒）"],
+            quietRuns.slice(0, 5).map(row => row.map(format))));
+          data.findings.push("在 " + count(envelope.length) + " 个能量窗口中检测到 " + quietRuns.length + " 段连续低能量区间。最长一段从 " +
+            format(quietRuns[0][0]) + " 秒到 " + format(quietRuns[0][1]) + " 秒。边界精度受窗口宽度限制，低能量不等于无人声。");
+        }
         data.tables.push(table("低能量窗口（跨声道 RMS 最低的 5 段）", ["开始（秒）", "结束（秒）", "均方根幅度"],
           Array.from(envelope, (value, i) => [time(i), time(i + 1), value]).sort((a, b) => a[2] - b[2]).slice(0, 5).map(row => row.map(format))));
       }
     }
     if (type === "video") {
       const frames = scan?.frames ?? [], black = frames.filter(frame => frame.black);
+      const samples = frames.filter(f => Number.isFinite(f.time) && Number.isFinite(f.luminance)).sort((a,b) => a.time - b.time);
+      const jumps = samples.slice(1).flatMap((f, i) => f.time > samples[i].time ?
+        [[samples[i].time, f.time, f.luminance - samples[i].luminance]] : []);
+      if (jumps.length) {
+        const widest = jumps.reduce((a,b) => a[1]-a[0] >= b[1]-b[0] ? a : b);
+        data.tables.push(table("相邻抽帧亮度变化 · 按绝对差列前 5 段", ["起点（秒）", "终点（秒）", "亮度变化（后减前）"],
+          jumps.sort((a,b) => Math.abs(b[2]) - Math.abs(a[2])).slice(0, 5).map(([a,b,delta]) => [format(a), format(b), signed(delta)])));
+        data.findings.push("相邻有效抽帧的最大间隔为 " + format(widest[1] - widest[0]) + " 秒。建议在 " + format(jumps[0][0]) +
+          " 至 " + format(jumps[0][1]) + " 秒加密抽帧，核查最大的亮度变化。亮度变化本身无法证明发生切镜。");
+      }
       assess(data, !frames.length ? "block" : black.length ? "review" : "info", frames.length ? "确认近黑候选时间点" : "暂缓判断画面亮度",
         frames.length ? "平均亮度低于 0.08 的抽样帧 " + fraction(black.length, frames.length) + "。" +
           (black.length ? "优先复看 " + black.slice(0, 5).map(frame => format(frame.time) + " 秒").join("、") + "。" : "") :
@@ -572,6 +768,18 @@
     if (!tracks.length) return data;
     const valid = live.length >= 2 && span > 0;
     const width = live.map(track => track.end - track.start);
+    if (valid && live.length > 2) {
+      const pairs = [];
+      for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+        const left = live[a], right = live[b];
+        const seconds = Math.max(0, Math.min(left.end, right.end) - Math.max(left.start, right.start));
+        const short = Math.min(width[a], width[b]);
+        pairs.push([left.name ?? names[left.type] ?? "轨道 " + (a + 1), right.name ?? names[right.type] ?? "轨道 " + (b + 1),
+          seconds, short > 0 ? seconds / short : null]);
+      }
+      data.tables.push(table("两两轨道重叠 · 按时长从短到长", ["轨道 A", "轨道 B", "交集（秒）", "占较短轨道"],
+        pairs.sort((a,b) => a[2] - b[2]).map(([a,b,s,r]) => [a,b,format(s),rate(r)])));
+    }
     if (live.length) data.tables.push(table("各轨道的共同可用时段", ["轨道", "轨道跨度（秒）", "共同重叠占本轨道"],
       live.map((track, index) => [track.name ?? names[track.type] ?? "时序", format(width[index]),
         valid && width[index] > 0 ? rate(overlap / width[index]) : "—"])));

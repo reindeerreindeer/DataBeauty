@@ -137,7 +137,7 @@ test("recommendation uses coordinate pairs and named Chinese city data", () => {
   assert.equal(weighted.type, "map");
   assert.equal(weighted.weight, 2);
   const cities = choose(["城市名称", "省份", "数量"], [["武汉", "湖北", 9], ["杭州市", "浙江", 12]]);
-  assert.equal(cities.type, "map");
+  assert.equal(cities.type, "geoheat");
   assert.equal(cities.locationMode, "city");
   assert.equal(cities.city, 0);
   assert.equal(cities.province, 1);
@@ -166,9 +166,10 @@ test("chart recommendations distinguish temporal, numeric pair and numeric distr
   const frequency = choose(["销量"], [[9], [12]]);
   assert.equal(frequency.type, "hist");
   assert.equal(frequency.y, 0);
-  assert.equal(choose(["地区", "销量"], [["上海", 9], ["杭州", 12]]).type, "bar");
+  assert.equal(choose(["地区", "销量"], [["上海", 9], ["杭州", 12]]).type, "geoheat");
+  assert.equal(choose(["地区", "销量"], [["一区", 9], ["二区", 12]]).type, "bar");
   const counts = choose(["地区", "销量"], [["上海", 9], ["杭州", 12]], { selected: [0] });
-  assert.equal(counts.type, "bar");
+  assert.equal(counts.type, "geoheat");
   assert.equal(counts.method, "count");
 });
 

@@ -306,6 +306,22 @@ body { background: #e5eef8; }
   background: #fff;
 }
 .explorer-plot[data-map-style="province"] { height: clamp(340px, 54vw, 610px); background: #eff6fc; }
+.plot-layout { min-width: 0; }
+.plot-layout.with-ranking { display: grid; grid-template-columns: minmax(0, 1fr) minmax(210px, 23%); gap: 12px; }
+.plot-ranking { display: flex; flex-direction: column; min-width: 0; padding: 16px; border: 1px solid var(--line); background: #f6faff; border-radius: 9px; overflow-wrap: anywhere; }
+.plot-ranking h4 { color: #173e74; font-size: 1rem; }
+.plot-ranking p { color: #476589; margin: 5px 0 10px; font-size: .8rem; }
+.plot-ranking > div { overflow-y: auto; flex: 1 1 0; min-height: 0; }
+.plot-ranking button { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; text-align: left; border: 0; border-radius: 6px; padding: 9px 7px; background: transparent; color: #21466e; gap: 5px; font-size: .88rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+.plot-ranking button:hover, .plot-ranking button[aria-pressed=true] { background: #e1efff; }
+.plot-ranking button::after { content: ""; grid-column: 1/-1; height: 7px; border-radius: 5px; background: linear-gradient(to right, var(--shade) var(--share), #dfeaf7 var(--share)); }
+.plot-issues { font-size: .9rem; padding: 9px 12px; color: #305887; background: #f3f8ff; border: 1px solid #bfd5ed; border-radius: 7px; min-width: 0; }
+.plot-issues .table-scroll { max-height: 280px; margin-top: 8px; }
+@media (max-width: 900px) {
+  .plot-layout.with-ranking { grid-template-columns: minmax(0, 1fr); }
+  .plot-ranking { padding: 12px; }
+  .plot-ranking > div { flex: auto; max-height: 190px; }
+}
 .explorer-tip, .modal-method { font-size: .88rem; color: var(--muted); }
 .explorer-empty { padding: 18px; }
 .explorer-columns { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); padding: .55rem .7rem; }

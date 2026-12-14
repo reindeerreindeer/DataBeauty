@@ -149,7 +149,20 @@
   margin-top: 8px;
 }
 .ti-keyword-layout > * { min-width: 0; }
-.ti-keyword-chart canvas { display: block; width: 100%; height: auto; border-radius: var(--radius); }
+.ti-keyword-chart canvas { display: block; width: 100%; height: auto; border-radius: var(--radius); background: white; }
+.ti-keyword-chart { margin: 0; }
+.ti-word-proof { margin-top: 10px; padding: 12px; border: 1px solid #c1d6ed; background: #edf5fe; border-radius: 8px; display: grid; align-items: start; grid-template-columns: minmax(0, 25%) minmax(0, 1fr); gap: 14px; }
+.ti-word-proof :is(label,select) { min-width: 0; width: 100%; }
+.ti-word-proof [data-ti-context] { font-size: .84rem; overflow-wrap: anywhere; color: #214569; }
+.ti-word-proof p { margin: 5px 0 0; }
+.ti-word-proof p span { color: #3b608b; margin-right: 9px; }
+.ti-word-proof mark { color: #063475; background: #c2e2ff; padding: 0 2px; border-radius: 3px; font-weight: 700; }
+.ti-word-proof [data-ti-exclude] { margin-top: 9px; white-space: normal; }
+.ti-undo:not([hidden]) { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; color: #214569; font-size: .85rem; overflow-wrap: anywhere; }
+.ti-keyword-result { scroll-margin-top: 96px; }
+.ti-keyword-result [data-ti-keyword-table] .ti-table { max-height: 365px; }
+.ti-keyword-result [data-ti-keyword-table] :is(th,td) { padding: 6px; }
+@media (max-width: 640px) { .ti-word-proof { grid-template-columns: minmax(0, 1fr); } }
 .ti-keyword-actions { margin-top: 9px; }
 [data-ti-excluded-words] .ti-table { margin-top: 7px; }
 

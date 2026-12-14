@@ -3,6 +3,7 @@
 
   const commonJS = typeof module === "object" && module.exports;
   const Core = commonJS ? require("./core.js") : global.DataBeautyCore;
+  const Geography = commonJS ? require("./geo-china.js") : global.DataBeautyGeoChina;
   const toNumber = Core.toNumber;
   const collator = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 5 });
   const scaleMethods = [
@@ -271,8 +272,136 @@
     ]) };
   }
 
-  function impute(table, { columns, method = "median", value = "", indicators = false }) {
+  function standardizeLocations(table, { cityIndex = -1, provinceIndex = -1 }) {
+    const fields = [cityIndex, provinceIndex].filter(i => i !== -1);
+    if (!fields.length || cityIndex === provinceIndex) throw new Error("请至少选择一列地名。城市和省份应使用不同字段。");
+    chosenFields(table, fields);
+    const used = new Set(table.columns);
+    const labels = ["标准省份", ...(cityIndex >= 0 ? ["标准城市", "代表点经度", "代表点纬度"] : []), "地名核验"];
+    const columns = [...table.columns, ...labels.map(label => uniqueColumn(used, label))];
+    const reasons = { matched: "已匹配", unmatched: "未识别或省市不符", ambiguous: "同名待区分", missing: "地名空白" };
+    const issues = [], totals = new Map();
+    const rows = table.rows.map((row, i) => {
+      const match = cityIndex >= 0 ? Geography.resolveCity(row[cityIndex], row[provinceIndex]) : Geography.resolveProvince(row[provinceIndex]);
+      const { city, status } = match;
+      totals.set(status, (totals.get(status) ?? 0) + 1);
+      if (status !== "matched" && issues.length < 50) issues.push([i + 1, row[provinceIndex] ?? "", row[cityIndex] ?? "", reasons[status]]);
+      return [...row, city?.provinceName ?? match.provinceName ?? null,
+        ...(cityIndex >= 0 ? [city?.name ?? null, city?.lon ?? null, city?.lat ?? null] : []), reasons[status]];
+    });
+    const matched = totals.get("matched") ?? 0;
+    const messages = ["识别 " + matched + " / " + rows.length + " 行，原始地名和行序均保留。未匹配行的标准字段保持为空。"];
+    if (cityIndex >= 0) messages.push("坐标是城市代表点，仅用于城市级展示。未提供具体地址坐标。");
+    const breakdown = [...totals].map(([status, n]) => [reasons[status], n]);
+    const evidence = report("地名标准化", messages, [issues.length ? "按「地名核验」筛选，补充同名城市的省份，核查地名与省份是否一致。" :
+      "保存到工作区后，使用标准省份分组，或选择城市代表点绘制散点图。"],
+      [detail(["核验结果", "行数"], breakdown, "地名覆盖"), ...(issues.length ? [detail(["输入行号", "省份", "城市", "原因"], issues, "待核查地名（前 50 行）")] : [])],
+      [bar("地名匹配结果", breakdown.map(d => d[0]), breakdown.map(d => d[1]))]);
+    return { table: { columns, rows }, evidence };
+  }
+
+  const groupKey = value => String(value ?? "").trim();
+
+  // Each fifth observed value is hidden before fitting either estimator.
+  // Both use exactly the same holdout, never the actual missing cells.
+  function imputationStudy(rows, index, groupIndex = -1, minimum = 3) {
+    const groups = new Map(), all = [], held = [];
+    for (const row of rows) {
+      const n = toNumber(row[index]);
+      if (n === null) continue;
+      const key = groupIndex < 0 ? "*" : groupKey(row[groupIndex]);
+      if (!key) { all.push(n); continue; }
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    }
+    for (const [key, values] of groups) {
+      const train = [];
+      const eligible = values.length - Math.floor(values.length / 5) >= minimum;
+      values.forEach((n, i) => {
+        if (eligible && (i + 1) % 5 === 0) held.push([key, n]);
+        else { all.push(n); train.push(n); }
+      });
+      groups.set(key, { mean: average(train), median: quantile(sorted(train), .5) });
+    }
+    if (!held.length) return null;
+    const estimates = { mean: average(all), median: quantile(sorted(all), .5) };
+    const scores = [];
+    for (const grouped of groupIndex < 0 ? [false] : [false, true]) {
+      for (const method of ["mean", "median"]) {
+        const errors = held.map(([key, n]) => (grouped ? groups.get(key) : estimates)[method] - n);
+        if (!errors.every(Number.isFinite)) return null;
+        scores.push({ name: (grouped ? "组内" : "全表") + (method === "mean" ? "均值" : "中位数"),
+          mae: average(errors.map(Math.abs)), bias: average(errors) });
+      }
+    }
+    return { n: held.length, training: all.length, scores };
+  }
+
+  function groupedImpute(table, fields, method, indicators, groupIndex, minGroup) {
+    chosenFields(table, [groupIndex]);
+    if (fields.includes(groupIndex)) throw new Error("分组字段也被选为填补目标。请在处理字段中取消勾选「" + table.columns[groupIndex] + "」。");
+    const minimum = positiveInteger(minGroup, 1, 1000000, "每组最少有效观测");
+    const rows = table.rows.map(row => row.slice()), columns = table.columns.slice();
+    const keys = table.rows.map(row => groupKey(row[groupIndex]));
+    const used = new Set(columns), totals = [], gaps = [], checks = [];
+    const profile = method === "mode" ? Core.profileTable(table) : null;
+    for (const index of fields) {
+      const numeric = method !== "mode" || profile.columns[index].type === "number";
+      const read = value => numeric ? toNumber(value) : blank(value) ? null : value;
+      const groups = new Map();
+      for (const [i, key] of keys.entries()) {
+        if (!groups.has(key)) groups.set(key, { values: [], missing: 0, fit: null });
+        const bucket = groups.get(key);
+        const value = read(table.rows[i][index]);
+        if (numeric && value === null && !Core.isProfileMissing(table.rows[i][index], "number")) {
+          throw new Error("第 " + (i + 1) + " 行「" + table.columns[index] + "」含非数值内容。请先核对原值，统一格式后再分组插补。");
+        }
+        if (value === null) bucket.missing++;
+        else bucket.values.push(value);
+      }
+      let filled = 0, missing = 0;
+      for (const [key, b] of groups) {
+        if (!b.missing) continue;
+        missing += b.missing;
+        if (key && b.values.length >= minimum) {
+          if (method === "mode") {
+            const top = [...counts(b.values)].sort((a, b) => b[1] - a[1])[0][0];
+            b.fit = numeric ? toNumber(top) : top;
+          } else b.fit = method === "mean" ? average(b.values) : quantile(sorted(b.values), .5);
+          filled += b.missing;
+        }
+        if (gaps.length < 50) gaps.push([table.columns[index], key || "（分组空白）", b.values.length, b.missing, b.fit, b.fit === null ? b.missing : 0]);
+      }
+      totals.push([table.columns[index], missing, filled, missing - filled]);
+      if (indicators) columns.push(uniqueColumn(used, table.columns[index] + "__缺失"));
+      for (const [i, row] of rows.entries()) {
+        const lost = read(row[index]) === null;
+        if (lost) row[index] = groups.get(keys[i]).fit ?? row[index];
+        if (indicators) row.push(Number(lost));
+      }
+      if (method !== "mode" && missing && !checks.length) {
+        const study = imputationStudy(table.rows, index, groupIndex, minimum);
+        if (study) for (const score of study.scores) checks.push([table.columns[index], score.name, study.n, score.mae, score.bias]);
+      }
+    }
+    const evidence = report("分组插补", ["按「" + table.columns[groupIndex] + "」分组，每组至少需要 " + minimum +
+      " 个有效值。分组为空或证据不足时保留原值，不跨组填补。"],
+      ["对比各组剩余缺失数。用于预测时先划分训练集，避免使用未来信息和目标标签。"],
+      [detail(["字段", "待填补", "已填补", "仍缺失"], totals, "分组插补覆盖"),
+        detail(["字段", "分组", "有效观测", "待填补", "填充值", "仍缺失"], gaps, "缺失组明细（前 50 组）")]);
+    if (checks.length) {
+      evidence.findings.push("从各组按原行序每 5 个有效值遮蔽第 5 个，剩余观测达到门槛才纳入。各方案使用相同留出行，偏差为估计值减去实测值。误差仅作比较，不能代表真实缺失值。");
+      evidence.tables.push(detail(["字段", "方法", "验证行数", "平均绝对误差", "平均偏差"], checks, "插补试验 · 首个可验证字段"));
+      evidence.plots.push(bar(checks[0][0] + " · 同一留出集的平均绝对误差", checks.map(c => c[1]), checks.map(c => c[3])));
+    }
+    return { table: { columns, rows }, evidence };
+  }
+
+  function impute(table, { columns, method = "median", value = "", indicators = false, groupIndex = -1, minGroup = 3 }) {
     const fields = chosenFields(table, columns);
+    if (groupIndex !== -1 && ["mean", "median", "mode"].includes(method)) {
+      return groupedImpute(table, fields, method, indicators, groupIndex, minGroup);
+    }
     const numeric = method === "mean" || method === "median";
     const profile = numeric ? null : Core.profileTable(table);
     const useNumber = index => numeric || profile.columns[index].type === "number";
@@ -404,10 +533,24 @@
     return limits !== null && value !== null && (value < limits[0] || value > limits[1]);
   }
 
-  function outliers(table, { columns, method = "mark", factor = 1.5 }) {
+  function madLimits(values, multiplier) {
+    if (!values.length) return null;
+    const unit = magnitude(values);
+    const observations = values.map(v => v / unit);
+    const center = quantile(sorted(observations), .5);
+    const mad = quantile(sorted(observations.map(v => Math.abs(v - center))), .5);
+    if (!mad) return null;
+    const margin = multiplier * 1.4826 * mad;
+    return [Math.max(-Number.MAX_VALUE, (center - margin) * unit), Math.min(Number.MAX_VALUE, (center + margin) * unit)];
+  }
+
+  function outliers(table, { columns, method = "mark", rule = "iqr", factor = rule === "mad" ? 3 : 1.5 }) {
     const fields = chosenFields(table, columns);
+    if (!["iqr", "mad"].includes(rule)) throw new Error("请在四分位距和中位绝对偏差中选择一种异常判定规则。");
+    if (rule === "mad" && !(toNumber(factor) > 0 && toNumber(factor) <= 100)) throw new Error("MAD 倍数应大于 0 且不超过 100。");
     const multiplier = outlierFactor(factor);
-    const stats = fields.map(index => ({ index, limits: iqrLimits(numericValues(table.rows, index), multiplier), count: 0 }));
+    const estimate = rule === "mad" ? madLimits : iqrLimits;
+    const stats = fields.map(index => ({ index, limits: estimate(numericValues(table.rows, index), multiplier), count: 0 }));
     const headers = table.columns.slice();
     const used = new Set(headers);
     if (method === "mark") headers.push(...fields.map(index => uniqueColumn(used, table.columns[index] + " · 异常")));
@@ -418,7 +561,7 @@
       for (const stat of stats) {
         const value = toNumber(row[stat.index]);
         const unusual = beyond(value, stat.limits);
-        if (method === "mark") copy.push(Number(unusual));
+        if (method === "mark") copy.push(rule === "mad" && (!stat.limits || value === null) ? null : Number(unusual));
         if (!unusual) continue;
         flagged = true;
         stat.count++;
@@ -428,9 +571,13 @@
       if (method !== "drop" || !flagged) rows.push(copy);
     }
     const name = outlierMethods.find(([key]) => key === method)?.[1] ?? "异常检测";
-    return { table: { columns: headers, rows }, evidence: report("IQR 异常值处理", [
-      "分别以 Q1 − " + multiplier + " × IQR 和 Q3 + " + multiplier + " × IQR 为边界，越界时执行「" + name + "」。",
-    ], [], [detail(["字段", "下界", "上界", "异常数"], stats.map(stat => [
+    const limit = rule === "mad" ? "中位数 ± " + multiplier + " × 1.4826 × MAD" :
+      "Q1 − " + multiplier + " × IQR 和 Q3 + " + multiplier + " × IQR";
+    const skipped = stats.filter(stat => !stat.limits).map(stat => table.columns[stat.index]);
+    return { table: { columns: headers, rows }, evidence: report(rule.toUpperCase() + " 异常值处理", [
+      "以 " + limit + " 为边界，越界时执行「" + name + "」。",
+      ...(skipped.length ? ["未判定「" + skipped.join("、") + "」，缺少有效值" + (rule === "mad" ? "或 MAD 为零" : "") + "。"] : []),
+    ], ["复查上下界附近的样本，再决定是否替换或移除。"], [detail(["字段", "下界", "上界", "异常数"], stats.map(stat => [
       table.columns[stat.index], stat.limits?.[0] ?? null, stat.limits?.[1] ?? null, stat.count,
     ]))]) };
   }
@@ -856,10 +1003,11 @@
   }
 
   const tableOperations = Object.freeze({
-    coerce, dedupe, validate, impute, scale, encode, outliers, correlation, balance, discretize, pca, select,
+    coerce, dedupe, validate, impute, scale, encode, outliers, correlation, balance, discretize, pca, select, geography: standardizeLocations,
   });
 
   const operationHelp = {
+    geography: "选城市或省份列，生成标准地名和核验状态。城市同名时，请同时选省份列。城市坐标仅代表所在城市。",
     coerce: "先确认计量单位。转换失败的非空值会变为空值，请根据变更清单核对原始写法。",
     validate: "先用「只核查」定位不符合规则的行。必填检查关注空白，唯一性可用于核对业务主键。",
     impute: "中位数对极端值较稳健，众数适合类别。保留缺失标记可区分实测和填补。用于预测时，只用训练样本估计填充值。",
@@ -877,7 +1025,7 @@
   function changeAudit(input, output, config, evidence) {
     const common = input.columns.every((name, i) => output.columns[i] === name);
     const sameRows = input.rows.length === output.rows.length;
-    const positional = common && sameRows && ["coerce", "impute", "scale", "validate", "outliers", "discretize"].includes(config.operation);
+    const positional = common && sameRows && ["coerce", "impute", "scale", "validate", "outliers", "discretize", "geography"].includes(config.operation);
     const audit = { positional, changedRows: 0, changedCells: 0, examples: [],
       added: common ? output.columns.length - input.columns.length : 0,
       removedRows: Math.max(0, input.rows.length - output.rows.length) };
@@ -1335,7 +1483,7 @@
 
   const operations = [
     ["coerce", "数值类型转换"], ["validate", "业务规则校验"], ["impute", "缺失值处理"],
-    ["dedupe", "删除重复行"], ["scale", "归一化与标准化"],
+    ["dedupe", "删除重复行"], ["geography", "地名标准化"], ["scale", "归一化与标准化"],
     ["encode", "类别编码"], ["outliers", "异常值处理"], ["correlation", "相关性矩阵"], ["balance", "类别不平衡"],
     ["discretize", "离散化分箱"], ["pca", "PCA 降维"], ["select", "特征选择"],
   ];
@@ -1736,10 +1884,13 @@
     const execute = makeButton(document, isTime ? "运行时序处理" : "运行处理", "primary", "submit");
     const status = makeElement(document, "p", "dbt-status");
     status.setAttribute("role", "status");
+    const scope = makeElement(document, "p", "dbt-scope muted");
+    scope.dataset.runScope = "";
+    scope.setAttribute("aria-live", "polite");
     formActions.append(execute, status);
     form.append(selectors, methodNote, userControls);
     if (isTime) form.append(decompositionControls, windowControls);
-    form.append(formActions);
+    form.append(scope, formActions);
     const resultHost = makeElement(document, "div", "dbt-result");
     processing.append(makeElement(document, "h3", null, isTime ? "时序预处理" : "表格预处理与分析"), form, resultHost);
     root.append(overview, processing);
@@ -1789,7 +1940,22 @@
 
     const operation = isTime ? null : field(selectors, "操作", { options: operations, value: "impute" });
     const sourceChoice = isTime ? null : field(selectors, "处理输入", { options: [["source", "原始数据"]] });
-    if (operation) operation.name = "operation";
+    if (operation) {
+      operation.name = "operation";
+      const sections = [
+        ["核查与清洗", ["validate", "coerce", "dedupe", "impute", "outliers", "geography"]],
+        ["变换与建模准备", ["scale", "encode", "discretize", "balance"]],
+        ["关系分析与降维", ["correlation", "select", "pca"]],
+      ];
+      const options = new Map([...operation.options].map(item => [item.value, item]));
+      for (const [label, keys] of sections) {
+        const group = document.createElement("optgroup");
+        group.label = label;
+        group.append(...keys.map(key => options.get(key)));
+        operation.append(group);
+      }
+      operation.value = "impute";
+    }
     if (sourceChoice) sourceChoice.name = "input";
 
     function control(name, label, spec, parent = userControls) {
@@ -1901,6 +2067,50 @@
       return sourceChoice?.value === "previous" && result ? result.table : source;
     }
 
+    function previewScope() {
+      const table = currentInput();
+      if (!table) return;
+      const parts = [sourceChoice?.value === "previous" ? "接续第 " + result.history.length + " 步" : "原始数据",
+        display(table.rows.length) + " 行"];
+      if (isTime) {
+        const cfg = readTimeSettings();
+        const name = table.columns[cfg.valueIndex], column = profile(table).columns[cfg.valueIndex];
+        if (column) parts.push("「" + name + "」缺失 " + display(column.missing) + " 行");
+        if (cfg.groupIndex >= 0) parts.push("按「" + table.columns[cfg.groupIndex] + "」分别处理");
+        if (cfg.interval > 0) parts.push("每 " + display(cfg.interval) + " 秒汇总一次");
+        if (cfg.decomposition === "additive" && cfg.period >= 2) parts.push("分解至少需 " + display(2 * cfg.period) + " 个等间隔点" +
+          (cfg.interval > 0 ? "，每周期 " + display(cfg.period * cfg.interval) + " 秒" : ""));
+        if (cfg.windowSize > 0) parts.push("窗口 " + cfg.windowSize + " 点，步长 " + cfg.windowStep + " 点");
+      } else {
+        const cfg = readTableSettings();
+        if (cfg.operation === "geography") {
+          const sample = table.rows.slice(0, 200);
+          const ok = sample.filter(row => (cfg.cityIndex >= 0 ? Geography.resolveCity(row[cfg.cityIndex], row[cfg.provinceIndex]) :
+            Geography.resolveProvince(row[cfg.provinceIndex])).status === "matched").length;
+          parts.push("前 " + sample.length + " 行匹配 " + ok + " 行", "运行后核对未匹配清单");
+        } else if (cfg.columns.length) {
+          parts.push("已选 " + cfg.columns.length + " 列");
+          if (cfg.operation === "impute") {
+            const info = profile(table);
+            const checks = cfg.columns.map(i => ({ i, numeric: ["median", "mean"].includes(cfg.method) || info.columns[i].type === "number" }));
+            let cells = 0, rows = 0;
+            for (const row of table.rows) {
+              const before = cells;
+              for (const { i, numeric } of checks) if (numeric ? toNumber(row[i]) === null : blank(row[i])) cells++;
+              if (before !== cells) rows++;
+            }
+            parts.push("待处理 " + display(cells) + " 个值，涉及 " + display(rows) + " 行");
+            if (cfg.method === "drop") parts.push("删除后保留 " + display(table.rows.length - rows) + " 行");
+            else if (cfg.groupIndex >= 0) parts.push("仅在同组内填补，组内观测不足时保留缺失");
+            if (["mean", "median"].includes(cfg.method)) parts.push("无法解析的数值按缺失计");
+          }
+        } else if (userControls.querySelector("[name=fields]")) parts.push("请勾选处理字段");
+        else if (cfg.operation === "dedupe") parts.push("预计删除 " + display(profile(table).duplicateRows) + " 条完全重复记录");
+      }
+      scope.textContent = parts.join(" · ");
+    }
+    form.addEventListener("change", previewScope);
+
     function allFields(table) {
       return table.columns.map((name, index) => [index, name]);
     }
@@ -1934,9 +2144,13 @@
         const numeric = stats.columns.map((column, index) => column.type === "number" ? index : -1)
           .filter(index => index >= 0).slice(0, maxDefault);
         inputs.forEach((input, index) => { input.checked = numeric.includes(index); });
+        previewScope();
       });
       const clear = makeButton(document, "清空选择", "ghost");
-      clear.addEventListener("click", () => inputs.forEach(input => { input.checked = false; }));
+      clear.addEventListener("click", () => {
+        inputs.forEach(input => { input.checked = false; });
+        previewScope();
+      });
       tools.append(pick, clear);
       box.append(grid, tools);
       userControls.append(box);
@@ -1949,7 +2163,8 @@
       };
       for (const [name, control] of Object.entries(controls)) {
         config[name] = control.type === "checkbox" ? control.checked :
-          control.type === "number" || name === "target" ? (control.value === "" ? null : Number(control.value)) : control.value;
+          control.type === "number" || ["target", "groupIndex", "cityIndex", "provinceIndex"].includes(name) ?
+            (control.value === "" ? null : Number(control.value)) : control.value;
       }
       return config;
     }
@@ -1973,8 +2188,16 @@
         }
       }
       const method = controls.method?.value;
+      if (op === "geography") {
+        const guessed = Geography.detectFields(columns, table.rows.slice(0, 200));
+        control("cityIndex", "城市字段", { options: [[-1, "仅核对省份"], ...columns], value: guessed.city });
+        control("provinceIndex", "省份字段", { options: [[-1, "不限定省份"], ...columns], value: guessed.province });
+        previewScope();
+        return;
+      }
       if (op === "dedupe") {
         userControls.append(makeElement(document, "p", "muted", "比较整行的全部字段，保留首次出现的记录。"));
+        previewScope();
         return;
       }
       const useTarget = op === "balance" || (op === "select" && (method === "pearson" || method === "anova"));
@@ -2000,6 +2223,15 @@
         control("value", "填充常量", { value: previous.value ?? "", type: "text" });
       }
       if (op === "impute" && method !== "drop") {
+        if (["mean", "median", "mode"].includes(method)) {
+          const group = control("groupIndex", "填补范围", { options: [[-1, "使用全表"], ...columns.map(([i, name]) => [i, "按 " + name + " 分组"])],
+            value: previous.groupIndex ?? -1 });
+          group.addEventListener("change", () => renderTableSettings(true));
+          if (Number(group.value) >= 0) {
+            control("minGroup", "每组最少有效观测", { value: previous.minGroup ?? 3, min: 1, max: 1000000, hint: "未达门槛时保留缺失" });
+            methodNote.textContent = "每组单独估计填充值。分组列和填补列须不同。数值插补会对有足够观测的组做遮蔽试验，比较全表与组内的估计误差。";
+          }
+        }
         control("indicators", "保留填充前的缺失标记", { value: previous.indicators ?? false, type: "checkbox" });
       }
       if (op === "validate") {
@@ -2014,7 +2246,13 @@
         }
       }
       if (op === "outliers") {
-        control("factor", "IQR 倍数", { value: previous.factor ?? 1.5, min: 0.01, max: 100, step: "any" });
+        const rule = control("rule", "判定依据", { options: [["iqr", "四分位距 IQR"], ["mad", "中位绝对偏差 MAD"]], value: previous.rule });
+        const factor = control("factor", "阈值倍数", { value: previous.factor ?? 1.5, min: 0.01, max: 100, step: "any" });
+        rule.addEventListener("change", () => {
+          factor.value = rule.value === "mad" ? "3" : "1.5";
+          methodNote.textContent = rule.value === "mad" ?
+            "使用中位数和绝对偏差估计范围。MAD 为零或没有有效值时跳过该字段，标记留空。建议先添加标记再检查原值。" : operationHelp.outliers;
+        });
       }
       if (op === "discretize") {
         control("bins", "分箱数", { value: previous.bins ?? 5, min: 2, max: 100 });
@@ -2036,6 +2274,7 @@
           op === "validate" ? "校验字段" : "处理字段";
         checkboxFields(table, stats, active, heading, matrix ? 24 : Infinity);
       }
+      previewScope();
     }
 
     function initialTime(stats) {
@@ -2138,6 +2377,7 @@
       const demoGroup = stationDemo ? source.columns.indexOf("站点") : -1;
       if (demoGroup >= 0 && partitionTimeGroups(source, demoGroup).groups.length > 1) group.value = String(demoGroup);
       updateControls();
+      previewScope();
     }
 
     function previewBlock(title, table) {
@@ -2274,6 +2514,7 @@
             for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = current.config.columns.includes(Number(box.value));
             if (controls.indicators) controls.indicators.checked = true;
           }
+          previewScope();
           message("已选用上一轮输出。请核对本步操作与字段，再运行。");
           operation.focus({ preventScroll: true });
           processing.scrollIntoView({ block: "start" });
@@ -2392,6 +2633,7 @@
         }
         if (controls.indicators) controls.indicators.checked = true;
         if (controls.action) controls.action.value = "audit";
+        previewScope();
         message("已带入原始数据和建议参数，尚未执行。请核对后点击「运行处理」。");
       },
       setDataset(next) {
@@ -2419,7 +2661,7 @@
     };
   }
 
-  const api = { runTable, runTime, mount };
+  const api = { runTable, runTime, imputationStudy, mount };
   if (commonJS) module.exports = api;
   else global.DataBeautyTabularWorkbench = api;
 })(globalThis);

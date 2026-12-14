@@ -24,6 +24,7 @@
     keywordMinLength: wordSegmenter ? Keywords.defaults.keywordMinLength : 1,
     encoding: "auto", recordMode: "lines", textColumn: "", unicode: "NFKC", collapse: true,
     controls: true, lowercase: true, urls: false, htmlTags: false, dedupe: true, dropEmpty: true, redactContacts: false,
+    relaxedDedupe: false,
     minTokens: 0, maxTokens: 0,
     tokenizer: "word", chunkLength: 128, overlap: 24, sequenceLength: 128, vocabSize: 4000,
     augmentation: "swap", variants: 0, seed: 42, sentimentEngine: "rules"
@@ -104,6 +105,18 @@
     return { columns: [...columns], rows, rowNumbers };
   }
 
+  function splitRecords(text, mode) {
+    if (mode === "document") return [text];
+    if (mode === "paragraphs") return text.trim().split(/\n(?:[^\S\n]*\n)+/u);
+    if (mode === "sentences") {
+      const sentences = typeof Intl.Segmenter === "function"
+        ? Array.from(new Intl.Segmenter("zh-CN", { granularity: "sentence" }).segment(text), part => part.segment)
+        : text.split(/(?<=[。！？!?])|(?<=\.)\s+|\n+/u);
+      return sentences.map(value => value.trim()).filter(Boolean);
+    }
+    return text.replace(/\n$/, "").split("\n");
+  }
+
   async function loadTextSources(dataset, options = {}) {
     const settings = { ...textDefaults, ...options };
     const sources = [];
@@ -133,7 +146,7 @@
         } else {
           if (typeof text !== "string") throw new Error("没有可读的文本内容。");
           text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-          const lines = settings.recordMode === "document" ? [text] : text.replace(/\n$/, "").split("\n");
+          const lines = splitRecords(text, settings.recordMode);
           sources.push({ source: name, lines });
         }
       } catch (error) {
@@ -187,8 +200,11 @@
   function cleanText(value, settings) {
     let text = value.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
     if (settings.unicode !== "none") text = text.normalize(settings.unicode);
-    if (settings.controls) text = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "");
-    if (settings.htmlTags) text = text.replace(/<\/?[a-z][^<>]*>/gi, " ");
+    if (settings.controls) text = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b\u2060\ufeff]/g, "");
+    if (settings.htmlTags) text = text.replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ").replace(/<\/?[a-z][^<>]*>/gi, " ")
+      .replace(/&(nbsp|lt|gt|amp|quot|apos);/gi, (_, key) =>
+        ({ nbsp: " ", lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" })[key.toLowerCase()]);
     if (settings.urls) text = text.replace(/(?:https?:\/\/|www\.)[^\s<>"'，。！？、；]+/giu, " ");
     if (settings.lowercase) text = text.toLowerCase();
     return (settings.collapse ? text.replace(/\s+/gu, " ") : text).trim();
@@ -251,10 +267,10 @@
     for (const segment of wordSegmenter.segment(text)) if (segment.isWordLike) yield segment;
   }
 
-  function tokenize(text, mode) {
+  function tokenize(text, mode, segment = wordSegments) {
     if (mode === "character") return Array.from(text).filter((character) => !/\s/u.test(character));
     if (mode === "space") return text.match(/\S+/gu) || [];
-    return Array.from(wordSegments(text), ({ segment }) => segment);
+    return Array.from(segment(text), item => item.segment);
   }
 
   function seededRandom(seed, key) {
@@ -303,14 +319,15 @@
     const sources = redactContacts ? new Map() : null;
     const counts = new Map();
     const seen = new Map();
-    const analyzer = Keywords.create(settings, wordSegments);
+    const analyzer = Keywords.create(exportedSettings(settings), wordSegments);
     let emptyCount = 0;
     let duplicateCount = 0;
     let modelStopTokens = 0;
     for (const record of records) {
-      const dedupeKey = cleanText(asText(record.text), settings);
-      const cleaned = redactContacts ? maskContacts(dedupeKey, redactions.text) : dedupeKey;
-      const tokens = tokenize(cleaned, settings.tokenizer);
+      const text = cleanText(asText(record.text), settings);
+      const dedupeKey = settings.relaxedDedupe ? text.replace(/[\s\p{P}]/gu, "") || text : text;
+      const cleaned = redactContacts ? maskContacts(text, redactions.text) : text;
+      const tokens = tokenize(cleaned, settings.tokenizer, analyzer.segment);
       const reference = { source: sources ? maskedSource(record.source, sources) : record.source, row: record.row };
       if (!tokens.length) emptyCount++;
       let reason = null;
@@ -342,7 +359,7 @@
       if (settings.applyStopwordsToModel) {
         const filtered = analyzer.filterModel(cleaned);
         modelStopTokens += filtered.removed;
-        if (filtered.removed) modelTokens = tokenize(filtered.text, settings.tokenizer);
+        if (filtered.removed) modelTokens = tokenize(filtered.text, settings.tokenizer, analyzer.segment);
       }
       for (const token of modelTokens) counts.set(token, (counts.get(token) || 0) + 1);
       documents.push({
@@ -973,13 +990,21 @@
       format(keywords.records) + " 条保留记录中检查 " + format(keywords.scannedTokens) + " 个词元，过滤停用词 " +
       format(keywords.stopTokens) + " 个词元、纯数字 " + format(keywords.numberTokens) + " 个、过短词元 " +
       format(keywords.shortTokens) + " 个。" + (keywords.belowFrequency ? "另有 " + format(keywords.belowFrequency) +
-        " 种词未达到最低词频。" : "");
+        " 种词未达到次数或覆盖门槛。" : "") + (keywords.combined ? "已合并 " + format(keywords.combined) + " 次同义写法。" : "") +
+      "词云按" + Keywords.weights[keywords.weight] + "排序。";
+  }
+
+  function cloudOptions(result) {
+    const { keywordWeight, cloudShape, cloudBackground } = result.settings;
+    return { keywordWeight, cloudShape, cloudBackground, records: result.keywords.records };
   }
 
   function keywordTable(result, limit = Infinity) {
     const pictured = new Set(result.cloudTerms.map(({ token }) => token));
-    return { columns: ["词语", "出现次数", "覆盖记录", "入图"], rows: result.keywords.terms.slice(0, limit).map(
-      ({ token, count, documents }) => [token, count, documents, pictured.has(token) ? "是" : "—"]) };
+    const { records, weight } = result.keywords;
+    return { columns: ["词语", "出现次数", "覆盖记录", "覆盖率", "入图", "权重（" + Keywords.weights[weight] + "）"],
+      rows: result.keywords.terms.slice(0, limit).map(item => [item.token, item.count, item.documents, percent(item.documents / records),
+        pictured.has(item.token) ? "是" : "—", Number(Keywords.score(item, weight, records).toFixed(5))]) };
   }
 
   function keywordCsv(result) {
@@ -991,21 +1016,31 @@
   function keywordResult(result) {
     const { keywords, cloudTerms } = result;
     const table = keywordTable(result, 10);
+    const head = keywords.terms.slice(0, result.settings.keywordLimit);
     const matched = keywords.excluded.slice(0, 12).map(({ token, count }) => [token, count]);
     const requested = Math.min(keywords.terms.length, result.settings.keywordLimit);
     return '<section class="ti-keyword-result" aria-label="关键词分析"><h4>关键词分析</h4>' +
       '<p class="ti-note" data-ti-keyword-summary>' + escaped(keywordSummary(keywords)) + '</p>' +
-      '<div class="ti-keyword-layout"><figure class="ti-chart ti-keyword-chart"><figcaption>词云</figcaption>' +
+      '<div class="ti-keyword-layout"><figure class="ti-chart ti-keyword-chart"><figcaption>词云 · ' + Keywords.weights[keywords.weight] + '</figcaption>' +
       (cloudTerms.length ? '<div data-ti-cloud-slot></div>' +
-        '<p class="ti-note">词语大小表示出现次数。已绘制 ' + cloudTerms.length + ' 个词' +
+        '<p class="ti-note">点击词语查看原句。字号按权重对数缩放，长词会适当缩小。已绘制 ' + cloudTerms.length + ' 个词' +
         (cloudTerms.length < requested ? '，请求 ' + requested + ' 个。' : '。') + '</p>' :
         '<p class="empty-note">' + (requested ? '当前关键词过长，未能排入词云。' :
           '当前规则下无可入图关键词。可调整词表、最短词长或最低词频。') + '</p>') +
-      '</figure><article data-ti-keyword-table><h4>词频排行</h4>' + displayedTable(table.columns, table.rows) +
+      '</figure><article data-ti-keyword-table><h4>关键词排行</h4>' +
+      displayedTable(["词语", "次数", "覆盖率", ...(keywords.weight === "tfidf" ? ["权重"] : [])],
+        table.rows.map(row => [row[0], row[1], row[3], ...(keywords.weight === "tfidf" ? [format(row[5])] : [])])) +
       (keywords.terms.length > table.rows.length ? '<p class="ti-note">共 ' + format(keywords.terms.length) +
         ' 种关键词，完整结果可下载。</p>' : '') + '</article></div>' +
+      (head.length ? '<div class="ti-word-proof"><div><label class="field">核对关键词<select data-ti-word>' +
+        head.map((t, i) => '<option value="' + i + '">' + escaped(t.token) + ' · ' + t.count + ' 次</option>').join("") +
+        '</select></label><button class="button secondary small" type="button" data-ti-exclude>加入停用词并更新</button>' +
+        '</div><div data-ti-context aria-live="polite"></div></div>' : '') +
+      '<div class="ti-undo" data-ti-undo-panel hidden><span role="status"></span>' +
+      '<button type="button" class="button secondary small" data-ti-undo>撤销并更新</button></div>' +
       (keywords.terms.length ? '<div class="actions ti-keyword-actions">' + (cloudTerms.length ?
-        '<button class="button secondary small" type="button" data-ti-action="text-cloud">下载词云 PNG</button>' : '') +
+        '<button class="button secondary small" type="button" data-ti-action="text-cloud">下载词云 PNG</button>' +
+        '<button class="button secondary small" type="button" data-ti-action="text-svg">下载矢量 SVG</button>' : '') +
         '<button class="button secondary small" type="button" data-ti-action="text-keywords">下载词频 CSV</button></div>' : '') +
       (matched.length ? '<details class="ti-expand" data-ti-excluded-words><summary>查看命中的停用词' +
         (keywords.excluded.length > matched.length ? '（前 ' + matched.length + ' 项）' : '') + '</summary>' +
@@ -1188,8 +1223,8 @@
             ([label, count]) => [label, count, total ? percent(count / total) : "—"]) }
         ],
         plots: [
-          ...(result.cloudTerms.length ? [{ title: "关键词词云", type: "wordcloud",
-            terms: result.keywords.terms.slice(0, result.settings.keywordLimit) }] : []),
+          ...(result.cloudTerms.length ? [{ title: "关键词词云 · " + Keywords.weights[result.keywords.weight], type: "wordcloud",
+            options: cloudOptions(result), terms: result.keywords.terms.slice(0, result.settings.keywordLimit) }] : []),
           { title: "情感分布", type: "bar", labels: [...counts.keys()], values: [...counts.values()], unit: "条" }
         ]
       };
@@ -1227,7 +1262,8 @@
   function exportedSettings(settings) {
     if (!settings.redactContacts) return { ...settings };
     return { ...settings, textColumn: maskContacts(settings.textColumn),
-      customStopwords: maskContacts(settings.customStopwords), protectedKeywords: maskContacts(settings.protectedKeywords) };
+      customStopwords: maskContacts(settings.customStopwords), protectedKeywords: maskContacts(settings.protectedKeywords),
+      keywordAliases: maskContacts(settings.keywordAliases) };
   }
 
   function runRecord(family, result) {
@@ -1273,7 +1309,7 @@
       source: '<div class="ti-fields ti-source-fields">' +
         choice("encoding", "文件编码", [["auto", "自动识别（BOM / UTF-8 / GB18030）"], ["utf-8", "UTF-8"], ["gb18030", "GB18030 / GBK"], ["big5", "Big5"],
           ["utf-16le", "UTF-16 LE"], ["utf-16be", "UTF-16 BE"], ["windows-1252", "Windows-1252"]]) +
-        choice("recordMode", "纯文本记录单位", [["lines", "一行一条"], ["document", "一文件一条"]]) +
+        choice("recordMode", "纯文本记录单位", [["lines", "一行一条"], ["sentences", "一句一条"], ["paragraphs", "按空行分段"], ["document", "一文件一条"]]) +
         '<label class="field" data-ti-column-field hidden>文本列<select name="textColumn"></select></label></div>',
       recipe: '<div class="ti-fields">' +
         choice("unicode", "Unicode 规范化", [["NFKC", "NFKC · 折叠全角／兼容字符"], ["NFC", "NFC · 合并规范等价字符"], ["none", "保留字形"]]) +
@@ -1288,24 +1324,31 @@
         '模型最多读取前 256 个中文字或英文词，输出正向、中性、负向分值。<a href="./models/MODELS.html" target="_blank" rel="noopener">模型与训练数据说明</a></p>' +
         '<details class="ti-expand"><summary>清洗规则</summary><div class="ti-checks">' +
         check("controls", "移除控制字符") + check("collapse", "合并连续空白") + check("lowercase", "转小写") +
-        check("urls", "移除网址") + check("htmlTags", "移除简单 HTML 标签") +
+        check("urls", "移除网址") + check("htmlTags", "清理 HTML 标签、脚本与样式") +
         check("dropEmpty", "移除空／无词元记录") + check("dedupe", "清洗后按全文去重") +
+        check("relaxedDedupe", "比对重复时忽略空白和标点") +
         check("redactContacts", "掩码常见联系方式与网址") +
-        '</div><p class="ti-note">掩码匹配正文与附带字段中的常见邮箱、中国大陆手机号和网页链接。开启后，结果与导出省略原文。去重比较掩码前的清洗文本。</p>' +
+        '</div><p class="ti-note">去重保留首条记录。忽略标点会合并部分数字、型号或语气不同的句子，请复查筛除清单。联系方式掩码作用于正文与附带字段，去重使用掩码前的文本。</p>' +
         '<div class="ti-fields">' + number("minTokens", "最少词元数", 0, 10000000) +
         number("maxTokens", "最多词元数（0 为不限）", 0, 10000000) + '</div></details>' +
         '<details class="ti-expand ti-keyword-settings" open><summary>停用词与词云</summary><div class="ti-fields">' +
         choice("stopwordPreset", "停用词预设", Object.entries(Keywords.presets)) +
         number("keywordMinLength", "最短词长（字符）", 1, 1000) +
         number("keywordMinFrequency", "最低出现次数", 1, 10000000) +
+        number("keywordMinDocuments", "至少覆盖几条记录", 1, 10000000) +
+        choice("keywordWeight", "词云和排行依据", Object.entries(Keywords.weights)) +
+        choice("cloudShape", "图片比例", [["wide", "横版 · 2400 × 1440"], ["square", "方形 · 2400 × 2400"]]) +
+        choice("cloudBackground", "图片背景", [["white", "白色"], ["transparent", "透明"]]) +
         number("keywordLimit", "词云最多显示", 1, 100) + '</div><div class="ti-columns ti-keyword-editors">' +
         '<label class="field">自定义停用词<textarea name="customStopwords" rows="3" maxlength="100000" placeholder="例如：点击查看、for example"></textarea></label>' +
         '<label class="field">保留词（优先）<textarea name="protectedKeywords" rows="3" maxlength="100000" placeholder="例如：泵、传感器漂移"></textarea></label></div>' +
-        '<p class="ti-note">每行一项，也可用逗号分隔，支持词组。保留词可越过停用词、最短词长和词频限制。</p>' +
+        '<p class="ti-note">按次数看高频词，按覆盖记录数减少单条长文的影响。TF-IDF 总权重 = 总词频 × [1 + ln((记录数 + 1) / (覆盖记录数 + 1))]，用于突出集中在少数记录的词。</p>' +
+        '<p class="ti-note">停用词和保留词每行一项，也可用逗号分隔。保留词优先，并跳过长度、次数和覆盖门槛。使用词语分词时，中文保留词还会作为完整词组进入模型输入。</p>' +
+        '<label class="field ti-keyword-editors">合并同义词（每行一组，仅用于关键词分析）<textarea name="keywordAliases" rows="2" maxlength="100000" placeholder="人工智能=AI|artificial intelligence&#10;展览=展会|展览会"></textarea></label>' +
         '<label class="field ti-stopfile">追加停用词库（TXT）<input type="file" data-ti-stopfile accept=".txt,text/plain"></label>' +
         '<div class="ti-checks">' + check("keywordExcludeNumbers", "词云排除纯数字") +
         check("applyStopwordsToModel", "模型输入也使用停用词") + '</div>' +
-        '<p class="ti-note">词云按词语统计，自动排除可识别的联系方式和网址。清洗正文保留词语，勾选后会在生成模型词元前应用词表。</p></details>' +
+        '<p class="ti-note">统计基于清洗后保留的记录，跳过识别到的联系方式与网址。词云过滤不改写正文，也不会删除情感判断中的否定词。</p></details>' +
         '<details class="ti-expand"><summary>文本增强</summary><div class="ti-fields">' +
         choice("augmentation", "增强方式", [["swap", "随机交换相邻词元"], ["drop", "随机删除一个词元"]]) +
         number("variants", "每条记录增加版本", 0, 5) + number("seed", "随机种子", 0, 4294967295) +
@@ -1402,6 +1445,7 @@
     let running = false;
     let exporting = false;
     let selectedImage = 0;
+    let lastExclusion = null;
 
     function status(message, error = false) {
       const node = find("status");
@@ -1415,6 +1459,9 @@
       find("run").disabled = running || exporting || !count;
       if (isText) for (const name of ["encoding", "recordMode", "textColumn"]) form.elements.namedItem(name).disabled = running || exporting;
       for (const button of shell.querySelectorAll("[data-ti-action]")) button.disabled = exporting;
+      for (const button of shell.querySelectorAll("[data-ti-exclude], [data-ti-undo]")) {
+        button.disabled = exporting || running || button.dataset.protected === "true";
+      }
     }
 
     function clearResult() {
@@ -1484,6 +1531,7 @@
       next ||= null;
       if (sameDataset(dataset, next)) return pending;
       dataset = next;
+      lastExclusion = null;
       if (isText) {
         form.elements.namedItem("textColumn").replaceChildren();
         find("column-field").hidden = true;
@@ -1511,6 +1559,75 @@
       } catch (error) {
         if (revision === sourceRevision) status(error.message, true);
       }
+    }
+
+    function inspectKeyword(current, index) {
+      const term = current.keywords.terms[index];
+      if (!term) return;
+      find("word").value = String(index);
+      const exclude = find("exclude");
+      const locked = Keywords.splitList(current.settings.protectedKeywords).includes(term.token);
+      exclude.dataset.protected = String(locked);
+      exclude.disabled = locked || exporting || running;
+      exclude.textContent = locked ? "已设为保留词" : "加入停用词并更新";
+      const context = find("context");
+      const examples = current.keywords.examples.get(term.token) ?? [];
+      const title = document.createElement("strong");
+      title.textContent = "覆盖 " + term.documents + " / " + current.keywords.records +
+        " 条记录，以下列出前 " + examples.length + " 条清洗文本节选";
+      context.replaceChildren(title);
+      for (const [position, offset, end] of examples) {
+        const record = current.documents[position];
+        const line = document.createElement("p");
+        const label = document.createElement("span");
+        label.textContent = record.source + " · 第 " + record.row + " 条";
+        const text = current.settings.redactContacts ? record.cleaned : maskContacts(record.cleaned);
+        const start = Math.max(0, offset - 46);
+        const highlight = document.createElement("mark");
+        highlight.textContent = shorten(text.slice(offset, end), 96);
+        line.append(label, (start > 0 ? "…" : "") + text.slice(start, offset), highlight, shorten(text.slice(end), 76));
+        context.append(line);
+      }
+    }
+
+    async function changeStopwords(undo) {
+      if (!result || running || exporting || !form.reportValidity()) return;
+      const field = form.elements.namedItem("customStopwords");
+      if (undo) {
+        if (!lastExclusion || lastExclusion.combined !== field.value) return;
+        field.value = lastExclusion.previous;
+        lastExclusion = null;
+      } else {
+        if (find("exclude").disabled) return;
+        const token = result.keywords.terms[Number(find("word").value)].token;
+        const combined = [field.value, token].filter(Boolean).join("\n");
+        if (combined.length > field.maxLength) {
+          status("停用词库已达长度上限，请先整理自定义停用词。", true);
+          return;
+        }
+        lastExclusion = { previous: field.value, combined, token };
+        field.value = combined;
+      }
+      await run();
+      if (result) shell.querySelector(".ti-keyword-result")?.scrollIntoView({ block: "nearest" });
+    }
+
+    function connectCloud(canvas, current) {
+      const point = event => {
+        const rect = canvas.getBoundingClientRect();
+        const x = (event.clientX - rect.left) / rect.width * canvas.width;
+        const y = (event.clientY - rect.top) / rect.height * canvas.height;
+        return current.cloudTerms.find(t => Math.abs(x - t.x) < t.halfWidth && Math.abs(y - t.y) < t.halfHeight);
+      };
+      canvas.addEventListener("pointermove", event => {
+        const t = point(event);
+        canvas.style.cursor = t ? "pointer" : "default";
+        canvas.title = t ? t.token + " · " + t.count + " 次 · 覆盖 " + t.documents + " 条" : "";
+      });
+      canvas.addEventListener("click", event => {
+        const t = point(event);
+        if (t) inspectKeyword(current, current.keywords.terms.findIndex(item => item.token === t.token));
+      });
     }
 
     async function run() {
@@ -1566,13 +1683,20 @@
         if (isText) {
           const canvas = host.ownerDocument.createElement("canvas");
           const terms = next.keywords.terms.slice(0, settings.keywordLimit);
-          next.cloudTerms = terms.length ? Keywords.drawCloud(canvas, terms) : [];
+          next.cloudTerms = terms.length ? Keywords.drawCloud(canvas, terms, cloudOptions(next)) : [];
           results.innerHTML = textResult(next);
+          if (terms.length) inspectKeyword(next, 0);
+          if (lastExclusion && lastExclusion.combined === settings.customStopwords) {
+            const panel = find("undo-panel");
+            panel.hidden = false;
+            panel.querySelector("span").textContent = "已将「" + lastExclusion.token + "」加入自定义停用词。";
+          }
           if (next.cloudTerms.length) {
             canvas.setAttribute("data-ti-cloud", "");
             canvas.setAttribute("role", "img");
             canvas.setAttribute("aria-label", "过滤后的关键词词云");
             find("cloud-slot").append(canvas);
+            connectCloud(canvas, next);
           }
         } else results.innerHTML = imageResult(next);
         results.hidden = false;
@@ -1660,6 +1784,9 @@
           else if (action === "text-csv") await download(csvBlob(textCleanedTable(currentResult)), name + "-清洗文本.csv");
           else if (action === "text-model") await download(textModelBlob(currentResult), name + "-模型输入.jsonl");
           else if (action === "text-keywords") await download(keywordCsv(currentResult), name + "-词频.csv");
+          else if (action === "text-svg") {
+            await download(new Blob([Keywords.cloudSvg(currentResult.cloudTerms, settings)], { type: "image/svg+xml;charset=utf-8" }), name + "-词云.svg");
+          }
           else if (action === "text-cloud") {
             const blob = await canvasBlob(find("cloud"));
             if (current()) await download(blob, name + "-词云.png");
@@ -1668,13 +1795,14 @@
             const sourceMessages = [...loadedText.errors, ...loadedText.notices];
             const cloud = currentResult.cloudTerms.length ? await canvasBlob(find("cloud")) : null;
             if (!current()) return;
-            const { terms, excluded, ...keywordStats } = currentResult.keywords;
+            const { terms, excluded, examples, ...keywordStats } = currentResult.keywords;
             await downloadZip(name + "-文本处理.zip", [
               { path: "cleaned.csv", blob: csvBlob(textCleanedTable(currentResult)) },
               { path: "inputs.jsonl", blob: textModelBlob(currentResult) },
               { path: "vocabulary.json", blob: jsonBlob(vocabulary) },
               { path: "keywords.csv", blob: keywordCsv(currentResult) },
-              ...(cloud ? [{ path: "wordcloud.png", blob: cloud }] : []),
+              ...(cloud ? [{ path: "wordcloud.png", blob: cloud }, { path: "wordcloud.svg",
+                blob: new Blob([Keywords.cloudSvg(currentResult.cloudTerms, settings)], { type: "image/svg+xml;charset=utf-8" }) }] : []),
               ...(currentResult.removed.length ?
                 [{ path: "exclusions.csv", blob: csvBlob(textExclusionTable(currentResult)) }] : []),
               { path: "manifest.json", blob: jsonBlob({
@@ -1724,11 +1852,16 @@
         find("comparison").innerHTML = imageComparison(result.entries[selectedImage], result.settings);
         return;
       }
+      if (isText && result && target.matches("[data-ti-word]")) {
+        inspectKeyword(result, Number(target.value));
+        return;
+      }
       if (isText && result && target.matches("[data-ti-sentiment-filter]")) {
         find("sentiment-rows").innerHTML = sentimentRows(result, target.value);
         return;
       }
       if (!dataset || running || exporting || !form.contains(target)) return;
+      if (target.name === "customStopwords") lastExclusion = null;
       if (target.name === (isText ? "sentimentEngine" : "denoise")) find("model-note").hidden = target.value !== "neural";
       if (isText && target.matches("[data-ti-stopfile]")) {
         const file = target.files[0];
@@ -1747,6 +1880,10 @@
       if (changedAfterRun) status("参数已更改，请重新运行预处理。");
     });
     shell.addEventListener("click", (event) => {
+      if (isText && event.target.closest("[data-ti-exclude], [data-ti-undo]")) {
+        changeStopwords(Boolean(event.target.closest("[data-ti-undo]")));
+        return;
+      }
       const action = event.target.closest("[data-ti-action]")?.dataset.tiAction;
       if (action) exportResult(action);
     });

@@ -138,6 +138,7 @@
         for (const item of overview.items) {
           body.push(paragraph(item.label + " · " + item.heading + " · " + item.title, "Emphasis"));
           body.push(paragraph(item.evidence, "Assessment"));
+          if (item.action) body.push(paragraph("下一步　" + item.action, "Assessment"));
         }
       }
       for (const text of section.paragraphs || []) body.push(paragraph(text));

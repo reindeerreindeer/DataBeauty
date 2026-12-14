@@ -117,6 +117,8 @@
 
 .dbt-selectors:empty, .dbt-status:empty { display: none; }
 .dbt-controls > .muted { grid-column: 1 / -1; }
+.dbt-scope { padding: 9px 12px; font-size: .875rem; color: #274f7e; background: #edf5ff; border-left: 3px solid #6397d9; border-radius: 4px; overflow-wrap: anywhere; line-height: 1.65; }
+.dbt-scope:empty { display: none; }
 .dbt-controls .field small { margin-top: 1px; font-weight: 450; line-height: 1.35; }
 .dbt-controls .field select, .dbt-controls .field input { width: 100%; }
 .dbt-controls .field textarea, .dbt-controls .field input[type="text"] {
