@@ -742,7 +742,7 @@
         get("status").textContent = error.message;
       }
     });
-    return { setDataset, invalidate, preset(space, execute) {
+    return { setDataset, invalidate, preset(space) {
       invalidate();
       selected = "coverage";
       get("space").value = space;
@@ -750,10 +750,9 @@
       get("min").value = "2";
       for (const t of ["a", "b", "c"]) get("weight-" + t).value = "1";
       updateGuide();
-      if (execute) {
-        get("run").click();
-        return Boolean(result);
-      }
+    }, runPreset() {
+      get("run").click();
+      return Boolean(result);
     } };
   }
 

@@ -63,28 +63,71 @@
   border-radius: 8px;
   scroll-margin-top: 55px;
 }
-.recipe-bar, .recipe-bar > label {
+.recipe-bar, .recipe-bar > div, .recipe-outputs {
   display: flex;
-  gap: 9px;
+  gap: 6px 10px;
   align-items: center;
   flex-wrap: wrap;
   min-width: 0;
 }
 .recipe-bar { justify-content: space-between; }
-.recipe-bar > label { font-size: .94rem; font-weight: 700; }
-.recipe-bar select {
-  font: inherit;
-  font-size: .89rem;
-  font-weight: 550;
+.recipe-bar strong { font-size: .96rem; }
+.recipe-bar [data-recipe-count] { color: #48668b; font-size: .8rem; }
+.recipe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 7px;
+  margin: 10px 0;
+}
+.recipe-grid label, .recipe-outputs button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
   min-width: 0;
-  max-width: 100%;
-  border: 1px solid #94b5db;
-  border-radius: 6px;
-  color: #163a66;
-  background: #fff;
-  padding: 7px 10px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #b6cde8;
+  border-radius: 7px;
+  background: #fcfdff;
+  color: #244468;
+  font-family: inherit;
+  font-size: .86rem;
+  line-height: 1.35;
+  font-weight: 550;
+  cursor: pointer;
+}
+.recipe-grid label:hover, .recipe-outputs button:hover { border-color: #729dcc; }
+.recipe-grid input[type=checkbox] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  flex: none;
+  accent-color: #285b99;
+  cursor: pointer;
+}
+.recipe-grid label:has(:checked), .recipe-outputs button[aria-pressed=true] {
+  color: #123e74;
+  border-color: #588bc3;
+  background: #dbeaff;
+}
+.recipe-grid label:has(:focus-visible) { outline: 2px solid #285b99; outline-offset: 1px; }
+.recipe-outputs { margin-bottom: 10px; }
+[data-av-result] > .recipe-outputs { padding: 10px 12px 0; }
+.recommended-presets details { margin-top: 5px; font-size: .84rem; line-height: 1.6; }
+.recommended-presets summary { cursor: pointer; color: #24558f; }
+.recommended-presets ol { padding-left: 1.4em; margin: 6px 0 0; }
+.recommended-presets li { margin-top: 4px; overflow-wrap: anywhere; }
+/* A single-operation form cannot represent a multi-step run. Keep progress and cancellation visible. */
+[data-recipes][data-batch] ~ :is(.dbt-form, [data-parameter-tools]),
+[data-recipes][data-batch] ~ [data-av-form] > :not(.db-av-actions, [data-av-status]),
+[data-recipes][data-batch] ~ [data-av-form] [data-av-run],
+[data-recipes][data-batch] ~ [data-av-form]:not([aria-busy=true]):not(:has(.is-error)) {
+  display: none;
 }
 .recommended-presets p { margin: 6px 0 0; font-size: .86rem; line-height: 1.55; overflow-wrap: anywhere; }
+.recommended-presets p:empty { display: none; }
 .recommended-presets [data-recipe-check] { color: #456285; margin-top: 2px; }
 .recommended-presets [data-recipe-status] { font-weight: 600; color: #174d88; }
 .recommended-presets [data-recipe-status]:empty { display: none; }
@@ -96,6 +139,8 @@
 }
 @media (max-width: 600px) {
   .recommended-presets { padding: 10px; }
-  .recipe-bar > label, .recipe-bar .actions { width: 100%; }
-  .recipe-bar select, .recipe-bar button { flex: 1; }
+  .recipe-bar .actions { width: 100%; }
+  .recipe-bar button { flex: 1; }
+  .recipe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .recipe-grid label { min-height: 44px; font-size: .8rem; padding: 7px; gap: 5px; }
 }

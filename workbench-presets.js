@@ -17,7 +17,7 @@
     const choices = [];
     if (target?.missing) {
       const settings = { operation: "impute", method: "median", column: target.index, indicators: true };
-      choices.push(option("缺失值填补", settings, "「" + target.name + "」缺 " + target.missing +
+      choices.push(option("缺失值填补", settings, "原表「" + target.name + "」缺 " + target.missing +
         " 个值。用全表中位数填补，新增缺失标记。", "核对补入数量和原始行号，留意分布是否过度集中。"));
       if (group) choices.push(option("分组插补与验证", { ...settings, groupIndex: group.index, minGroup: 3 },
         "按「" + group.name + "」分组，用组内中位数填补「" + target.name + "」。每组至少 3 个有效值。",
@@ -77,14 +77,14 @@
             "重复时刻取均值，线性插补内部缺口，按最小值和最大值缩放。", "查看首尾残留缺失。插补不设跨度上限，只适合离线对照。"));
         const size = Math.min(station ? 48 : 8, dataset.table.rows.length);
         if (size > 1) options.push(option("滑动窗口特征", { windowSize: size, windowStep: 1 },
-          "保留原有采样时刻，窗口 " + size + " 点，每次向前移动 1 点。", "对照窗口覆盖范围、均值和波动，避免窗口跨越训练集边界。"));
+          "窗口 " + size + " 点，每次向前移动 1 点。若同时重采样，按重采样后的时间点计算。", "对照窗口覆盖范围、均值和波动，避免窗口跨越训练集边界。"));
         return options;
       }
       case "text": return [
-        option("清洗与词云", {}, "NFKC 规范化、去重、中英停用词过滤，按词频展示前 50 词。", "点击高频词回看原句，对照词频和覆盖记录数。"),
+        option("清洗与词云", { dedupe: true }, "NFKC 规范化、去重、中英停用词过滤，按词频展示前 50 词。", "点击高频词回看原句，对照词频和覆盖记录数。"),
         option("主题与情感", { keywordWeight: "tfidf", keywordLimit: 35, dedupe: false },
           "保留重复意见，按 TF-IDF 展示 35 个关键词，用词语和否定规则判断情感。", "抽查中性、混合和证据不足的句子，避免把高权重当成高频。"),
-        option("长文本分块", { chunkLength: 64, overlap: 12, sequenceLength: 64, keywordWeight: "documents" },
+        option("长文本分块", { chunkLength: 64, overlap: 12, sequenceLength: 64 },
           "每块 64 个词元，重叠 12 个，模型输入长度 64。", "查看分块数和来源行，相邻块共享的文字不重复计为新记录。")
       ];
       case "image": return [
@@ -124,6 +124,56 @@
     }
   }
 
+  // Field order stays fixed in the picker. Execution order is independent of click order.
+  const steps = ["validate", "dedupe", "impute", "outliers", "balance", "scale"];
+  const analyses = ["correlation", "discretize", "pca"];
+
+  function conflicts(a, b) {
+    if (a.operation && b.operation) return a.operation === b.operation;
+    if ((a.duplicates === "keep" && b.imputation) || (b.duplicates === "keep" && a.imputation)) return true;
+    return !a.action && Object.keys(a).some(k => k in b && b[k] !== a[k]);
+  }
+
+  function selectionPlan(entries) {
+    if (entries.length > 1 && entries[0].settings.operation) {
+      const ordered = operations => operations.map(op => entries.find(e => e.settings.operation === op)).filter(Boolean);
+      const chain = ordered(steps), separate = ordered(analyses);
+      const summary = [
+        chain.length && chain.map(e => e.name).join(" → "),
+        separate.length && (chain.length ? "用上述结果" : "用原始数据") + (separate.length > 1 ? "分别" : "") +
+          "计算「" + separate.map(e => e.name).join("、") + "」"
+      ].filter(Boolean).join("。");
+      return { batch: [...chain, ...separate], summary, chainLength: chain.length };
+    }
+    if (entries.length > 1 && entries[0].settings.action) {
+      return { batch: entries, summary: "各项分别使用当前文件的同一片段，运行后可切换查看和下载结果。" };
+    }
+    const settings = Object.assign({}, ...entries.map(e => e.settings));
+    // Standalone chunking ranks terms by document coverage. A paired word-cloud choice takes precedence.
+    if (settings.chunkLength && entries.length === 1) settings.keywordWeight = "documents";
+    return { settings };
+  }
+
+  function resultPicker(container, outputs, selected, show) {
+    const bar = document.createElement("div");
+    bar.className = "recipe-outputs";
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "切换处理结果");
+    for (const [index, item] of outputs.entries()) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = (index + 1) + " · " + item.name;
+      button.setAttribute("aria-pressed", String(index === selected));
+      button.addEventListener("click", () => {
+        if (index === selected) return;
+        show(index);
+        container.querySelectorAll(".recipe-outputs button")[index]?.focus({ preventScroll: true });
+      });
+      bar.append(button);
+    }
+    container.prepend(bar);
+  }
+
   function mount(lab, dataset, workbench, navigate) {
     lab.querySelector("[data-recipes]")?.remove();
     if (!dataset || !workbench?.applyPreset) return;
@@ -134,53 +184,132 @@
     ui.dataset.recipes = dataset.family;
     ui.className = "recommended-presets";
     ui.setAttribute("aria-label", "推荐预设");
-    ui.innerHTML = '<div class="recipe-bar"><label>推荐预设<select data-recipe-choice></select></label>' +
-      '<div class="actions"><button class="button secondary small" type="button" data-recipe-apply>套用参数</button>' +
+    ui.innerHTML = '<div class="recipe-bar"><div><strong>推荐预设</strong><span data-recipe-count></span></div>' +
+      '<div class="actions"><button class="button ghost small" type="button" data-recipe-clear>清空勾选</button>' +
       '<button class="button primary small" type="button" data-recipe-run>一键演示</button></div></div>' +
-      '<p data-recipe-settings></p><p data-recipe-check></p><p data-recipe-status role="status"></p>';
+      '<div class="recipe-grid" role="group" aria-label="选择推荐预设"></div>' +
+      '<p data-recipe-settings></p><p data-recipe-check></p>' +
+      '<details hidden><summary>查看所选参数与复核方法</summary><ol></ol></details>' +
+      '<p data-recipe-status role="status"></p>';
     if (anchor.matches("h3,h4")) anchor.after(ui);
     else if (anchor.previousElementSibling?.matches("[data-parameter-tools]")) anchor.previousElementSibling.before(ui);
     else anchor.before(ui);
     const get = key => ui.querySelector("[data-recipe-" + key + "]");
-    const select = get("choice"), apply = get("apply"), run = get("run"), status = get("status");
-    const current = () => options[select.selectedIndex];
-    options.forEach((entry, index) => select.add(new Option(entry.name, index)));
+    const clear = get("clear"), run = get("run"), status = get("status");
+    const grid = ui.querySelector(".recipe-grid"), more = ui.querySelector("details");
     const media = ["audio", "video"].includes(dataset.family);
-    const describe = () => {
-      const range = media ? " 取当前文件开头最多 30 秒。" :
-        dataset.family === "text" ? " 沿用当前正文范围、个人词库和掩码设置。" : "";
-      get("settings").textContent = current().summary + range;
-      get("check").textContent = current().check;
+    const range = media ? " 取当前文件开头最多 30 秒。" :
+      dataset.family === "text" ? " 沿用正文范围、个人词库和掩码设置。" : "";
+    const boxes = options.map((entry, index) => {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = index;
+      box.dataset.recipeChoice = "";
+      label.title = entry.summary;
+      label.append(box, entry.name);
+      grid.append(label);
+      return box;
+    });
+    const selected = () => options.filter((_, i) => boxes[i].checked);
+    let prepared = false;
+
+    function describe() {
+      const entries = selected();
+      const count = entries.length;
+      const plan = selectionPlan(entries);
+      ui.toggleAttribute("data-batch", Boolean(plan.batch));
+      clear.disabled = !count;
+      run.textContent = count ? "运行已选（" + count + "）" : "一键演示";
+      get("count").textContent = count ? "已勾选 " + count + " 项" :
+        "勾选即套用" + (dataset.assets[0]?.indexed || boxes.length === 1 ? "" : " · 可多选");
+      get("settings").textContent = (count > 1 ? plan.summary || "已合并所选参数，可在下方调整。" :
+        (count ? "" : "默认演示「" + options[0].name + "」 · ") + (entries[0] || options[0]).summary) + range;
+      get("check").textContent = count === 1 ? entries[0].check : "";
+      more.hidden = count < 2;
+      more.querySelector("ol").replaceChildren(...(plan.batch || entries).map(entry => {
+        const li = document.createElement("li");
+        li.textContent = entry.name + " · " + entry.summary + " " + entry.check;
+        return li;
+      }));
       status.textContent = "";
-    };
-    describe();
-    // The picker is part of the workbench, never part of a saved parameter set.
-    ui.addEventListener("input", event => event.stopPropagation());
-    ui.addEventListener("change", event => { event.stopPropagation(); describe(); });
-    async function choose(execute) {
-      const entry = current();
-      select.disabled = apply.disabled = run.disabled = true;
-      status.textContent = execute ? "正在运行「" + entry.name + "」…" : "正在套用参数…";
+      return plan;
+    }
+
+    function busy(value) {
+      run.disabled = value;
+      clear.disabled = value || !selected().length;
+      for (const box of boxes) box.disabled = value;
+    }
+
+    async function apply(execute, replaced = []) {
+      const entries = selected();
+      const plan = describe();
+      if (!entries.length) {
+        prepared = false;
+        status.textContent = "已取消勾选，下方参数可手动调整。";
+        return;
+      }
+      const focus = document.activeElement;
+      busy(true);
       try {
-        lab.querySelector("[data-parameter-tools]")?.dispatchEvent(new Event("reset-filter"));
-        const ok = await workbench.applyPreset(entry.settings, execute);
+        if (!execute || !prepared) {
+          prepared = false;
+          lab.querySelector("[data-parameter-tools]")?.dispatchEvent(new Event("reset-filter"));
+          if (!plan.batch) await workbench.applyPreset(plan.settings);
+          prepared = true;
+        }
         if (!ui.isConnected) return;
-        if (ok === false) {
-          status.textContent = "未完成，请核对下方运行提示和数据范围。";
+        if (!execute) {
+          status.textContent = (replaced.length ? "已替换不兼容的「" + replaced.join("、") + "」。" : "") +
+            (plan.batch ? "按预设参数批量运行。只勾选一项可微调参数。" : "已套用，尚未运行。");
           return;
         }
-        status.textContent = execute ? "已运行「" + entry.name + "」，原始数据保持不变。" : "已套用「" + entry.name + "」，可继续调整参数，尚未执行。";
-        if (execute && !ui.closest("[hidden]") && ui.getBoundingClientRect().bottom > 0 &&
+        status.textContent = "正在运行…";
+        const ok = plan.batch ? await workbench.runBatch(plan) : await workbench.runPreset(plan.settings);
+        if (!ui.isConnected) return;
+        if (!ok) {
+          status.textContent = "未完成，请核对运行提示和数据范围。";
+          return;
+        }
+        status.textContent = "已运行 " + entries.length + " 项，原始数据保持不变。";
+        if (!ui.closest("[hidden]") && ui.getBoundingClientRect().bottom > 0 &&
             ui.getBoundingClientRect().top < innerHeight) navigate("result");
       } catch (error) {
+        prepared = false;
         status.textContent = error.message || "无法套用，请核对输入数据。";
       } finally {
-        select.disabled = apply.disabled = run.disabled = false;
+        busy(false);
+        if (!execute && boxes.includes(focus) && document.activeElement === document.body) focus.focus({ preventScroll: true });
       }
     }
-    apply.addEventListener("click", () => choose(false));
-    run.addEventListener("click", () => choose(true));
+
+    describe();
+    ui.addEventListener("input", event => event.stopPropagation());
+    ui.addEventListener("change", event => {
+      event.stopPropagation();
+      const box = event.target;
+      const replaced = [];
+      if (box.checked) boxes.forEach((other, i) => {
+        if (box !== other && other.checked && conflicts(options[box.value].settings, options[i].settings)) {
+          other.checked = false;
+          replaced.push(options[i].name);
+        }
+      });
+      apply(false, replaced);
+    });
+    function reset() {
+      if (!selected().length) return;
+      for (const box of boxes) box.checked = false;
+      apply(false);
+    }
+    clear.addEventListener("click", reset);
+    ui.addEventListener("reset-recipes", reset);
+    run.addEventListener("click", () => {
+      if (!selected().length) boxes[0].checked = true;
+      apply(true);
+    });
   }
-  root.DataBeautyPresets = { recommendations, mount, isMeasure };
+  root.DataBeautyPresets = { recommendations, mount, isMeasure, conflicts, selectionPlan, resultPicker };
   if (typeof module === "object" && module.exports) module.exports = root.DataBeautyPresets;
 })(globalThis);
