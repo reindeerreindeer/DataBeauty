@@ -59,25 +59,38 @@ async function check() {
         assert.match(file, format === "word" ? /<w:drawing/ : /data:image\/png/);
       }
       await page.locator("[data-report-back]").click();
-      const choose = card.locator("[data-recipe-choice]");
+      const choose = card.getByRole("checkbox");
+      const clear = card.locator("[data-recipe-clear]");
       const run = card.locator("[data-recipe-run]");
       await page.setViewportSize({ width: 390, height: 844 });
       await view.locator("[data-stage=settings]").click();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), family + " overflow");
-      await card.locator("[data-recipe-apply]").click();
-      await card.locator("[data-recipe-apply]:enabled").waitFor();
-      assert.match(await card.locator("[data-recipe-status]").innerText(), /尚未执行/);
+      assert.equal(await card.getByRole("combobox").count(), 0);
+      await choose.first().check();
+      await card.locator("[data-recipe-run]:enabled").waitFor();
+      assert.match(await card.locator("[data-recipe-status]").innerText(), /已套用/);
       assert.ok(await result.isDisabled());
       if (family === "table") assert.ok(await view.locator("[name=indicators]").isChecked());
+      await clear.click();
+      assert.equal(await card.locator(":checked").count(), 0);
       await page.setViewportSize({ width: 1366, height: 810 });
-      const count = await choose.locator("option").count();
+      const count = await choose.count();
       assert.ok(count >= 3);
       for (let index = 0; index < count; index++) {
-        await choose.selectOption({ index });
+        if (index) {
+          await clear.click();
+          await choose.nth(index).check();
+        }
+        if (family === "table" && await card.getByRole("checkbox", { name: "异常值标记" }).isChecked()) {
+          await view.locator("[name=factor]").fill("2.2");
+        }
         await run.click();
         await card.locator("[data-recipe-run]:enabled").waitFor();
         assert.match(await card.locator("[data-recipe-status]").innerText(), /已运行/, family + " " + index);
         assert.ok(await result.isEnabled());
+        if (family === "table" && await card.getByRole("checkbox", { name: "异常值标记" }).isChecked()) {
+          assert.match(await view.locator(".dbt-result").innerText(), /2.2 × IQR/);
+        }
         if (!index) {
           await generate.click();
           await preview.waitFor();
@@ -86,7 +99,51 @@ async function check() {
         }
         total++;
       }
-      console.log(family, "verified original HTML and DOCX, result report and", count, "presets");
+      await clear.click();
+      // Select all in reverse order. Alternative methods replace each other, not unrelated steps.
+      for (let i = count - 1; i >= 0; i--) {
+        await choose.nth(i).check();
+        await card.locator("[data-recipe-run]:enabled").waitFor();
+      }
+      if (family === "time") {
+        assert.ok(!(await card.getByRole("checkbox", {name: "采样与异常核查"}).isChecked()));
+        await card.getByRole("checkbox", {name: "插值与归一化"}).check();
+      }
+      const selected = {table: 9, time: 3, text: 2, image: 3, audio: 3, video: 3, multimodal: 2}[family];
+      assert.equal(await card.locator(":checked").count(), selected);
+      if (family === "table") {
+        assert.match(await card.locator("[data-recipe-status]").innerText(), /替换/);
+        assert.equal(await view.locator(".dbt-form").isVisible(), false);
+        assert.match(await card.locator("[data-recipe-settings]").innerText(), /整行去重 → 缺失值填补 → 异常值标记/);
+      }
+      await run.click();
+      await card.locator("[data-recipe-run]:enabled").waitFor();
+      assert.match(await card.locator("[data-recipe-status]").innerText(), /已运行/);
+      if (family === "time") {
+        assert.equal(await view.locator(".dbt-decomposition-output").count(), 1);
+        assert.match(await view.locator(".dbt-result").innerText(), /625 个完整滑动窗口/);
+      }
+      if (["table","audio","video"].includes(family)) {
+        const outputs = view.locator(".recipe-outputs button");
+        assert.equal(await outputs.count(), selected);
+        await outputs.first().click();
+        assert.equal(await outputs.first().getAttribute("aria-pressed"), "true");
+        await outputs.last().click();
+        assert.equal(await outputs.last().getAttribute("aria-pressed"), "true");
+      }
+      if (family === "table") {
+        await generate.click();
+        await preview.waitFor();
+        const sections = await preview.locator("article > section").allInnerTexts();
+        for (const pattern of [/Pearson 相关矩阵/, /等频分箱/, /主成分分析（PCA）/]) {
+          const analysis = sections.find(section => pattern.test(section.split("\n")[0]));
+          assert.match(analysis, /输入 544 行 × 23 列/);
+        }
+        await view.getByRole("button", { name: "用结果继续处理" }).click();
+        assert.ok(await view.locator(".dbt-form").isVisible());
+        assert.equal(await card.locator(":checked").count(), 0);
+      }
+      console.log(family, "verified reports,", count, "presets and", selected, "combined choices");
     }
     await page.goto(address);
     await page.locator("#files").setInputFiles({

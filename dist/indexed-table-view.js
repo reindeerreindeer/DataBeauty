@@ -179,14 +179,14 @@
       nodes["bin-status"].textContent = "已加入工作台「" + entry.name + "」，每行代表一个分桶，可在数据大屏选择该表。";
     });
 
-    return { async applyPreset(plan, executeNow) {
+    return { applyPreset(plan) {
       if (!active || nodes.calculate.disabled || !nodes.axis.value) throw new Error("请先选择可分桶字段并等待上一轮完成。");
       nodes.bins.value = plan.bins;
       changed();
-      if (executeNow) {
-        await calculate();
-        return Boolean(active?.indexed.lastBins);
-      }
+    }, async runPreset() {
+      if (!active || nodes.calculate.disabled) return false;
+      await calculate();
+      return Boolean(active?.indexed.lastBins);
     }, setDataset(asset) {
       pageJob?.abort(); binJob?.abort();
       active = asset; fieldStart = 0; pageStart = 0; pageLength = 0;

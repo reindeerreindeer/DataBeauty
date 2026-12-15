@@ -1897,7 +1897,7 @@
         return { records: selection?.records ?? [], column: selection?.selected, mode: form.elements.recordMode.value,
           unreadable: (loadedText?.errors.length ?? 0) + (selection?.missingColumn.length ?? 0) };
       },
-      async applyPreset(plan, executeNow) {
+      async applyPreset(plan) {
         const original = dataset;
         await pending;
         if (original !== dataset || running || exporting || find("run").disabled) throw new Error("请等待当前任务完成并确认来源可读。");
@@ -1913,10 +1913,11 @@
         }
         find("model-note").hidden = true;
         status("");
-        if (executeNow) {
-          await run();
-          return Boolean(result);
-        }
+      },
+      async runPreset() {
+        if (running || exporting || find("run").disabled) return false;
+        await run();
+        return Boolean(result);
       }
     };
   }

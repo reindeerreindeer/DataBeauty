@@ -783,7 +783,7 @@
           offsets: { [cfg.b]: find("offset").valueAsNumber } };
       },
       getReportEvidence() { return result ? evidence(result, activeConfig, dataset.name) : null; },
-      applyPreset(plan, executeNow) {
+      applyPreset(plan) {
         if (find("a").value === find("b").value) throw new Error("请先选择两个不同的模态。");
         clearResult();
         find("quality").value = "exclude-invalid";
@@ -791,8 +791,8 @@
         find("offset").value = "0";
         find("privacy").value = "alias";
         overview();
-        if (plan.study) return study.preset(plan.space, executeNow);
-        study.invalidate();
+        if (plan.study) study.preset(plan.space);
+        if (!plan.strategy) return;
         find("semantic").value = "lexical";
         find("strategy").value = plan.strategy;
         find("weight").value = ".25";
@@ -800,10 +800,12 @@
         find("centers").value = "12";
         find("bandwidth").value = "1";
         toggleRadial();
-        if (executeNow) {
-          run();
-          return Boolean(result);
-        }
+      },
+      runPreset(plan) {
+        if (plan.study && !study.runPreset()) return false;
+        if (!plan.strategy) return true;
+        run();
+        return Boolean(result);
       }
     };
   }

@@ -9,6 +9,31 @@ function dataset(family, columns, rows) {
   return { family, id: "alpha", name: "example", table, assets: [{ table, type: "table", id: "alpha", name: "sample.csv" }] };
 }
 
+test("Multi-select orders row edits before independent analyses regardless of click order", () => {
+  const picked = ["pca", "discretize", "scale", "correlation", "impute", "dedupe"].map(operation =>
+    ({ name: operation, settings: { operation } }));
+  const plan = presets.selectionPlan(picked);
+  assert.deepEqual(plan.batch.map(e => e.name), ["dedupe", "impute", "scale", "correlation", "discretize", "pca"]);
+  assert.equal(plan.chainLength, 3);
+  assert.ok(presets.conflicts({operation: "impute"}, {operation: "impute", groupIndex: 1}));
+  assert.ok(!presets.conflicts({operation: "impute", method: "median"}, {operation: "scale", method: "zscore"}));
+  assert.equal(presets.selectionPlan(picked.slice(0, 2)).chainLength, 0);
+});
+
+test("Compatible presets merge, while differing preprocessing choices are explicit alternatives", () => {
+  const choices = family => presets.recommendations({family, assets: [{}]});
+  const [cloud, topic, chunk] = choices("text");
+  assert.ok(presets.conflicts(cloud.settings, topic.settings));
+  assert.ok(!presets.conflicts(chunk.settings, topic.settings));
+  assert.equal(presets.selectionPlan([chunk]).settings.keywordWeight, "documents");
+  assert.equal(presets.selectionPlan([topic, chunk]).settings.keywordWeight, "tfidf");
+  assert.equal(presets.selectionPlan([cloud, chunk]).settings.dedupe, true);
+  assert.equal(presets.selectionPlan(choices("image")).settings.segment, "dark");
+  assert.equal(presets.selectionPlan(choices("audio")).batch.length, 3);
+  assert.ok(presets.conflicts({duplicates: "keep"}, {imputation: "linear"}));
+  assert.ok(presets.conflicts({bins: 24}, {bins: 12}));
+});
+
 test("Preprocessing diagnosis is read-only and differentiates partial from complete cases", async () => {
   const data = dataset("table", ["id", "金额", "运费"], [[11, 10, 1], [12, 20, null], [13, "", 3], [14, 90, 5]]);
   const before = JSON.stringify(data);

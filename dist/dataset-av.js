@@ -1493,12 +1493,12 @@
       }]);
     }
 
-    function diagnostic(report) {
+    function diagnostic(report, preset) {
       if (!onDiagnostic || !dataset || !assets.length) return;
       const { columns, rows } = inventory();
       const duration = assets.reduce((total, entry) => total + entry.info.duration, 0);
       onDiagnostic({
-        title: dataset.name + ' · ' + (report?.title || label + '概览'),
+        title: dataset.name + ' · ' + (preset || report?.title || label + '概览'),
         findings: ['包含 ' + assets.length + ' 个' + label + '文件，总时长 ' + secLabel(duration) + '。', ...(report?.findings || [])],
         suggestions: report?.suggestions || [],
         tables: [{ headers: columns, rows }, ...(report?.rows ? [{ headers: report.columns, rows: report.rows }] : [])],
@@ -1555,6 +1555,7 @@
 
     function showAsset(next) {
       if (!next || next === asset) return;
+      host.querySelector('[data-recipes]')?.dispatchEvent(new Event('reset-recipes'));
       cancel();
       clearResult();
       asset = next;
@@ -1750,7 +1751,7 @@
       setBusy(false);
     }
 
-    async function run(event) {
+    async function run(event, preset) {
       event?.preventDefault();
       if (!asset || activeJob) return;
       const action = value('action');
@@ -1778,13 +1779,14 @@
         else if (isAudio) report = analyzeAudio(current, action, settings);
         else report = await analyzeVideo(current, action, settings, signal, progress);
         signal.throwIfAborted();
-        renderResult(report);
-        diagnostic(report);
+        if (!preset) renderResult(report);
+        diagnostic(report, preset);
         onRun?.({ title: report.title, sourceId: current.id, settings: { action, ...settings }, metrics: {
           处理秒数: settings.end - settings.start, 结果行数: report.index?.count ?? report.rows?.length ?? 0, 输出文件数: report.files?.length || 0,
           ...(report.timeline ? { 检出切点: report.timeline.times.length } : {})
         } });
         status('处理完成。');
+        return report;
       } catch (error) {
         if (!signal.aborted) status(error.message || '处理失败。', true);
       } finally {
@@ -1805,6 +1807,7 @@
     $('select').addEventListener('change', () => showAsset(findAsset($('select').value)));
     $('form').addEventListener('change', (event) => {
       const key = event.target.dataset.avField;
+      if (key === 'action') host.querySelector('[data-recipes]')?.dispatchEvent(new Event('reset-recipes'));
       if (key === 'offset') {
         try {
           offsets.set(asset.id, number('offset'));
@@ -1874,7 +1877,7 @@
         status(error.message || '操作失败。', true);
       }
     });
-    return { setDataset, async applyPreset(plan, executeNow) {
+    return { setDataset, applyPreset(plan) {
       if (activeJob || !asset) throw new Error('请先确认已选择可读取的文件，且当前任务已完成。');
       clearResult();
       const offset = !isAudio && value('offset');
@@ -1888,10 +1891,27 @@
       }
       updateOptions();
       status('');
-      if (executeNow) {
-        await run();
-        return Boolean(result);
+    }, async runPreset() {
+      return Boolean(await run());
+    }, async runBatch({ batch }) {
+      const original = asset;
+      const outputs = [];
+      function show(index) {
+        renderResult(outputs[index].report);
+        root.DataBeautyPresets.resultPicker($('result'), outputs, index, show);
       }
+      for (const entry of batch) {
+        this.applyPreset(entry.settings);
+        const report = await run(null, entry.name);
+        if (original !== asset) return false;
+        if (!report) {
+          if (outputs.length) show(0);
+          return false;
+        }
+        outputs.push({ name: entry.name, report });
+      }
+      show(0);
+      return true;
     } };
   }
 

@@ -1901,6 +1901,7 @@
     let source = null;
     let sourceEvidence = null;
     let result = null;
+    let batchResults = null;
     let controls = Object.create(null);
     const profiles = new WeakMap();
 
@@ -2507,6 +2508,7 @@
       }
       if (!isTime && result.table.rows.length && result.table.columns.length) {
         action("用结果继续处理", () => {
+          resetRecipes();
           sourceChoice.value = "previous";
           if (current.config.operation === "coerce") operation.value = "impute";
           renderTableSettings();
@@ -2538,6 +2540,13 @@
 
       head.append(title);
       resultHost.append(head, notes);
+      if (batchResults) {
+        global.DataBeautyPresets.resultPicker(resultHost, batchResults, batchResults.indexOf(current), index => {
+          result = batchResults[index];
+          if (sourceChoice.value === "previous") renderTableSettings();
+          renderResult();
+        });
+      }
       for (const assessment of evidence.assessments || []) {
         const review = makeElement(document, "div", "workflow-method");
         review.append(makeElement(document, "strong", null, assessment.title),
@@ -2574,22 +2583,36 @@
       });
     }
 
-    function resultEvidence() {
-      const evidence = { ...result.evidence, stepId: result.stepId };
+    function resultEvidence(current = result) {
+      const evidence = { ...current.evidence, stepId: current.stepId };
       if (!isTime) evidence.tables = [detail(["步序", "操作", "本步输入", "所用参数", "输出行数"],
-        result.history.map((step, i) => [i + 1, step.title, i ? "上步输出" : "原始数据", step.summary, step.outputRows]),
+        current.history.map((step, i) => [i + 1, step.title, i ? "上步输出" : "原始数据", step.summary, step.outputRows]),
         "本次处理路径 · 数值变更以最后一步的输入为基准"), ...evidence.tables];
       return evidence;
     }
 
     overviewReport.addEventListener("click", () => sendEvidence(sourceEvidence));
     chartPicker.addEventListener("change", paintSourcePlot);
-    operation?.addEventListener("change", () => renderTableSettings());
-    sourceChoice?.addEventListener("change", () => renderTableSettings());
+    function resetRecipes() {
+      processing.querySelector("[data-recipes]")?.dispatchEvent(new Event("reset-recipes"));
+    }
+    for (const select of [operation, sourceChoice]) select?.addEventListener("change", () => {
+      resetRecipes();
+      renderTableSettings();
+    });
     form.addEventListener("submit", event => {
       event.preventDefault();
       run();
     });
+    function recordResult(next, input, previous, summary) {
+      const stepId = onRecord?.({ kind: isTime ? "time" : "table", title: next.evidence.title, previous: previous?.stepId,
+        settings: next.config, outputTable: next.table, inputTable: previous ? input : null });
+      const step = { settings: next.config, title: next.evidence.title, columns: input.columns, rows: input.rows.length,
+        outputRows: next.table.rows.length, outputColumns: next.table.columns.length };
+      if (!isTime) step.summary = summary;
+      return { ...next, input, stepId, history: [...(previous?.history || []), step] };
+    }
+
     function run() {
       const input = currentInput();
       if (!input) return;
@@ -2597,13 +2620,8 @@
         const config = isTime ? readTimeSettings() : readTableSettings();
         const next = isTime ? runTime(input, config) : runTable(input, config);
         const previous = sourceChoice?.value === "previous" ? result : null;
-        const history = previous?.history || [];
-        const stepId = onRecord?.({ kind: isTime ? "time" : "table", title: next.evidence.title, previous: previous?.stepId,
-          settings: next.config, outputTable: next.table, inputTable: previous ? input : null });
-        const step = { settings: next.config, title: next.evidence.title, columns: input.columns, rows: input.rows.length,
-          outputRows: next.table.rows.length, outputColumns: next.table.columns.length };
-        if (!isTime) step.summary = configurationSummary(input, next.config);
-        result = { ...next, input, stepId, history: [...history, step] };
+        result = recordResult(next, input, previous, isTime ? undefined : configurationSummary(input, next.config));
+        batchResults = null;
         if (sourceChoice) {
           setOptions(sourceChoice, [["source", "原始数据"], ["previous", "上一轮处理结果"]], sourceChoice.value);
           if (sourceChoice.value === "previous") renderTableSettings();
@@ -2621,7 +2639,7 @@
 
     return {
       reviewInput() { return isTime ? readTimeSettings() : {}; },
-      applyPreset(plan, executeNow) {
+      applyPreset(plan) {
         if (!source?.columns.length) throw new Error("请先选择有字段的数据表。");
         if (isTime) {
           const settings = { gapFactor: 2, duplicates: "mean", interval: 0, aggregation: "mean", anchor: "first",
@@ -2631,15 +2649,44 @@
           controls.interval.dispatchEvent(new Event("input"));
           previewScope();
           message("已保留当前时间、读数、单位和分组设置。");
-        } else this.configure(plan);
-        if (executeNow) return form.reportValidity() && run();
+        } else this.configure(plan, true);
+      },
+      runPreset() { return form.reportValidity() && run(); },
+      runBatch({ batch, chainLength }) {
+        // Compute first. A failing step must not publish a partial run or overwrite earlier output.
+        let input = source;
+        const results = batch.map(({ name, settings }, index) => {
+          const { column, ...config } = settings;
+          config.columns ??= Number.isInteger(column) ? [column] : [];
+          if (config.operation === "validate") config.action = "audit";
+          try {
+            const next = runTable(input, config);
+            if (index < chainLength) input = next.table;
+            return next;
+          } catch (error) { throw new Error("「" + name + "」未完成。" + error.message); }
+        });
+        let previous = null;
+        batchResults = results.map((next, index) => {
+          const { name, summary } = batch[index];
+          const item = recordResult(next, previous?.table ?? source, previous, summary);
+          item.name = name;
+          if (index < chainLength) previous = item;
+          onDiagnostic?.(retainEvidence(resultEvidence(item), dataset.name));
+          return item;
+        });
+        result = batchResults.at(-1);
+        setOptions(sourceChoice, [["source", "原始数据"], ["previous", "上一轮处理结果"]], "source");
+        renderResult();
+        message("已完成 " + batch.length + " 项，可逐项查看或下载结果。");
+        return true;
       },
       getReportEvidence() {
         if (!result || !dataset) return null;
         return retainEvidence(resultEvidence(), dataset.name);
       },
-      configure(plan) {
+      configure(plan, fromPreset = false) {
         if (isTime || !source || !plan || !Object.hasOwn(tableOperations, plan.operation)) return;
+        if (!fromPreset) resetRecipes();
         sourceChoice.value = "source";
         operation.value = plan.operation;
         renderTableSettings();
@@ -2666,6 +2713,7 @@
         dataset = next;
         source = next?.table ? normalizeTable(next.table) : null;
         result = null;
+        batchResults = null;
         sourceEvidence = null;
         resultHost.replaceChildren();
         chartPicker.replaceChildren();
