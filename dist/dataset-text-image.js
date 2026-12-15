@@ -1887,7 +1887,38 @@
       const action = event.target.closest("[data-ti-action]")?.dataset.tiAction;
       if (action) exportResult(action);
     });
-    return { setDataset };
+    return {
+      setDataset,
+      async reviewInput() {
+        const original = dataset;
+        await pending;
+        if (original !== dataset) throw new Error("数据来源已变化，请重新生成。");
+        if (!isText) return {};
+        return { records: selection?.records ?? [], column: selection?.selected, mode: form.elements.recordMode.value,
+          unreadable: (loadedText?.errors.length ?? 0) + (selection?.missingColumn.length ?? 0) };
+      },
+      async applyPreset(plan, executeNow) {
+        const original = dataset;
+        await pending;
+        if (original !== dataset || running || exporting || find("run").disabled) throw new Error("请等待当前任务完成并确认来源可读。");
+        // Keep the user's text boundary, private dictionaries and redaction choices.
+        const preserve = new Set(["encoding", "textColumn", "recordMode", "customStopwords", "protectedKeywords",
+          "keywordAliases", "redactContacts"]);
+        clearResult();
+        for (const [name, value] of Object.entries({ ...defaults, ...plan })) {
+          const input = form.elements.namedItem(name);
+          if (!input || preserve.has(name)) continue;
+          if (input.type === "checkbox") input.checked = value;
+          else input.value = value;
+        }
+        find("model-note").hidden = true;
+        status("");
+        if (executeNow) {
+          await run();
+          return Boolean(result);
+        }
+      }
+    };
   }
 
   if (isNode) {

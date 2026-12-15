@@ -148,7 +148,7 @@
       </div>
       <div class="parameter-menus">
         <details class="parameter-favorites"><summary>常用参数</summary><div data-param-favorites></div></details>
-        <details class="parameter-presets"><summary>参数预设</summary>
+        <details class="parameter-presets"><summary>我的预设</summary>
           <div class="parameter-preset-row"><label>已存预设<select data-param-preset></select></label>
             <button type="button" class="button secondary small" data-param-apply>应用预设</button>
             <button type="button" class="button ghost small" data-param-delete>删除预设</button></div>
@@ -322,6 +322,12 @@
       refresh();
     });
     get("save").addEventListener("click", save);
+    toolbar.addEventListener("reset-filter", () => {
+      search.value = "";
+      only.setAttribute("aria-pressed", "false");
+      message("");
+      refresh();
+    });
     get("apply").addEventListener("click", apply);
     get("delete").addEventListener("click", () => {
       const title = select.value;

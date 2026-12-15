@@ -742,9 +742,30 @@
         get("status").textContent = error.message;
       }
     });
-    return { setDataset, invalidate };
+    return { setDataset, invalidate, preset(space, execute) {
+      invalidate();
+      selected = "coverage";
+      get("space").value = space;
+      get("k").value = "3";
+      get("min").value = "2";
+      for (const t of ["a", "b", "c"]) get("weight-" + t).value = "1";
+      updateGuide();
+      if (execute) {
+        get("run").click();
+        return Boolean(result);
+      }
+    } };
   }
 
-  root.DataBeautyMultimodalStudy = { analyze, fusionTable, evidence, runRecord, mount };
+  // Audit observations only. This path never fits a model or fills a missing vector.
+  function rawCoverage(dataset, input) {
+    const mm = engine();
+    const cfg = options(input, Object.keys(mm.names));
+    const matched = mm.associate(dataset, { ...input, ...cfg });
+    return { ...audit(matched, cfg).coverage, tolerance: cfg.tolerance, unresolved: matched.unresolved,
+      sensitive: matched.samples.filter(sample => sample.contact).length };
+  }
+
+  root.DataBeautyMultimodalStudy = { analyze, rawCoverage, fusionTable, evidence, runRecord, mount };
   if (typeof module === "object" && module.exports) module.exports = root.DataBeautyMultimodalStudy;
 })(globalThis);

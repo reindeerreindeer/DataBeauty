@@ -1132,6 +1132,7 @@
   const dashboard = globalThis.DataBeautyDashboard.mount($("dashboard-app"));
   const explorer = globalThis.DataBeautyExplorer.mount($("dashboard-explorer"));
   const reportTool = globalThis.DataBeautyReports?.mount($("report-tools"), {
+    getReview: () => studio.activeReview(),
     getAlignment: reportAlignment,
     getExperiment: () => state.report,
     scanVideo: scanAssetVideo,
@@ -1146,9 +1147,9 @@
       $("dataset-view-" + family).scrollIntoView({ block: "start", behavior: "smooth" });
     }
   });
-  async function openReport(ids) {
+  async function openReport(ids, workspace) {
     const sources = ids.flatMap(id => [id, ...(assetById(id)?.pairedSources || [])]);
-    reportTool?.selectSources([...new Set(sources)]);
+    reportTool?.selectSources([...new Set(sources)], workspace);
     $("reports").scrollIntoView({ block: "start" });
     await reportTool?.generateReport();
     if (!$("report-preview").hidden) {

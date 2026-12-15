@@ -2588,6 +2588,9 @@
     sourceChoice?.addEventListener("change", () => renderTableSettings());
     form.addEventListener("submit", event => {
       event.preventDefault();
+      run();
+    });
+    function run() {
       const input = currentInput();
       if (!input) return;
       try {
@@ -2609,12 +2612,28 @@
         const output = "输出 " + display(result.table.rows.length) + " 行 × " + display(result.table.columns.length) + " 列。";
         if (next.decomposition?.error) message(output + (next.groupPlots ? "" : "时序分解未执行。") + next.decomposition.error, true);
         else message("已完成。" + output);
+        return true;
       } catch (error) {
         message(error.message, true);
+        return false;
       }
-    });
+    }
 
     return {
+      reviewInput() { return isTime ? readTimeSettings() : {}; },
+      applyPreset(plan, executeNow) {
+        if (!source?.columns.length) throw new Error("请先选择有字段的数据表。");
+        if (isTime) {
+          const settings = { gapFactor: 2, duplicates: "mean", interval: 0, aggregation: "mean", anchor: "first",
+            anomaly: "mark", anomalyFactor: 1.5, imputation: "none", maxGap: 0, scaling: "none",
+            decomposition: "none", period: "", windowSize: 0, windowStep: 1, ...plan };
+          for (const [name, value] of Object.entries(settings)) controls[name].value = String(value);
+          controls.interval.dispatchEvent(new Event("input"));
+          previewScope();
+          message("已保留当前时间、读数、单位和分组设置。");
+        } else this.configure(plan);
+        if (executeNow) return form.reportValidity() && run();
+      },
       getReportEvidence() {
         if (!result || !dataset) return null;
         return retainEvidence(resultEvidence(), dataset.name);
@@ -2628,8 +2647,15 @@
           controls.method.value = plan.method;
           renderTableSettings(true);
         }
-        if (Number.isInteger(plan.column)) {
-          for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = Number(box.value) === plan.column;
+        if (Number.isInteger(plan.groupIndex) && controls.groupIndex) {
+          controls.groupIndex.value = String(plan.groupIndex);
+          renderTableSettings(true);
+          if (controls.minGroup) controls.minGroup.value = String(plan.minGroup);
+        }
+        if (controls.target && Number.isInteger(plan.target)) controls.target.value = String(plan.target);
+        const chosen = plan.columns ?? (Number.isInteger(plan.column) ? [plan.column] : null);
+        if (chosen) {
+          for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = chosen.includes(Number(box.value));
         }
         if (controls.indicators) controls.indicators.checked = true;
         if (controls.action) controls.action.value = "audit";
