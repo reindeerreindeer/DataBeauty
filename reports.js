@@ -5,6 +5,7 @@
   const Core = commonJS ? require("./core.js") : global.DataBeautyCore;
   const Analysis = commonJS ? require("./report-analysis.js") : global.DataBeautyReportAnalysis;
   const diagnostics = () => commonJS ? require("./diagnostics.js") : global.DataBeautyDiagnostics;
+  const review = () => commonJS ? require("./source-review.js") : global.DataBeautySourceReview;
   const assetTypes = { table: "表格", "indexed-table": "索引大表", text: "文本／字幕", audio: "音频", video: "视频", image: "图像" };
   const fieldTypes = { number: "数值", time: "日期时间", text: "文本" };
   const methodNames = { baseline: "主模态基线", completion: "跨模态补全与融合", distilled: "教师蒸馏学生", teacher: "完整模态教师" };
@@ -348,6 +349,13 @@
     const add = (kind, id, heading, parts, data) => chapters.push({ key: JSON.stringify([kind, id]), kind, heading, parts, data });
     const oneBatch = sources[0].batchId && sources.every(a => a.batchId === sources[0].batchId);
     add("scope", "", "诊断范围", ["overview", ...(sources.length > 1 && !oneBatch ? contentParts : ["paragraphs", "tables"])]);
+    if (options.rawReview) {
+      const { dataset } = options.rawReview;
+      const included = new Set(sources.map(asset => asset.id));
+      if (dataset.assets.length && dataset.assets.every(a => included.has(a.id))) {
+        add("original", [dataset.family, dataset.id], "预处理前分析 · " + review().labels[dataset.family], contentParts, options.rawReview);
+      }
+    }
     const batches = new Map();
     for (const asset of sources) {
       if (!asset.batchId) continue;
@@ -539,6 +547,10 @@
     const visibleSources = new Map(active.filter(chapter => chapter.kind === "source").map(chapter => [chapter.data.id, chapter]));
     const groupedIds = new Set(chapters.filter(chapter => chapter.kind === "batch").flatMap(chapter => chapter.data.map(asset => asset.id)));
     const profiles = new Map();
+    const inline = options.inlineReview;
+    const analyzeSource = async (context, parts) => review().analyze({
+      dataset: context.dataset, input: context.read ? await context.read() : context.input,
+    }, { ...options, includeAdvice: parts.includes("suggestions") });
     const profile = asset => {
       if (!profiles.has(asset.id)) profiles.set(asset.id, asset.profile ?? Core.profileTable(asset.table));
       return profiles.get(asset.id);
@@ -569,6 +581,7 @@
             if (eligible.length > 1) Analysis.cross(data, eligible, eligible.every(a => !a.batchId));
           }
           break;
+        case "original": data = await analyzeSource(chapter.data, parts); break;
         case "batch": data = batchSection(chapter.data, chapter.mergedMedia); break;
         case "source": {
           const asset = chapter.data;
@@ -587,6 +600,12 @@
         }
         case "alignment": data = alignmentSection(options.alignment); break;
         case "experiment": data = experimentSection(options.experiment); break;
+      }
+      // Manual reports inherit the selected chapter's filters without changing the outline.
+      if (inline && ((chapter.kind === "source" && selected.length === 1) ||
+          (chapter.kind === "batch" && chapter.data.length === selected.length))) {
+        const extra = await analyzeSource(inline, parts);
+        for (const [part, values] of Object.entries(extra)) data[part] = [...(data[part] ?? []), ...values];
       }
       const available = availableParts(data);
       const selectable = chapter.parts.filter(key => available.includes(key));
@@ -775,7 +794,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
 </html>`;
   }
 
-  function mount(host, { getAlignment, getExperiment, scanVideo, toWord, onEvidence, openWorkbench }) {
+  function mount(host, { getAlignment, getExperiment, scanVideo, toWord, onEvidence, openWorkbench, getReview }) {
     const document = host.ownerDocument;
     let sources = [];
     let selected = new Set();
@@ -790,6 +809,8 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
     const measuredParts = new Map();
     let chapters = [];
     let allChapters = [];
+    let rawReview = null;
+    let sourceOnly = false;
 
     host.classList.add("report-tools");
     host.innerHTML = `
@@ -828,6 +849,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
           <button type="button" class="button primary" id="report-generate" disabled>生成诊断报告</button>
           <button type="button" class="button secondary" id="report-download-word" disabled>下载 Word</button>
           <button type="button" class="button secondary" id="report-download-html" disabled>下载 HTML</button>
+          <button type="button" class="button ghost" data-report-back hidden>返回推荐预设</button>
         </div>
         <p id="report-status" class="notice report-status" role="status"></p>
       </div>
@@ -850,6 +872,8 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
     const html = get("#report-download-html");
     const preview = get("#report-preview");
     const status = get("#report-status");
+    const back = get("[data-report-back]");
+    back.addEventListener("click", () => rawReview?.back?.());
     const quality = global.DataBeautyQualityWorkbench?.mount(get("#quality-workbench"), {
       scanVideo: typeof scanVideo === "function" ? cachedScan : undefined,
       onEvidence,
@@ -899,6 +923,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
 
     function renderChapters() {
       allChapters = reportChapters(selectedSources(), {
+        rawReview,
         mergeMedia: false,
         alignment: alignment.checked ? true : undefined, experiment: experiment.checked ? true : undefined,
         evidence: processing.checked ? matchingEvidence() : [],
@@ -942,6 +967,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
     }
 
     function updateButtons() {
+      back.hidden = !rawReview?.back || !fresh || busy;
       generate.disabled = busy || !chapters.some(chapter => enabledParts(chapter).length);
       word.disabled = !fresh || busy || typeof toWord !== "function";
       html.disabled = !fresh || busy;
@@ -1003,17 +1029,34 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
       const listChanged = eligible.length !== sources.length || eligible.some((asset, index) => asset !== sources[index]);
       sources = eligible;
       selected = nextSelected;
-      const availableIds = new Set(eligible.map((asset) => asset.id));
-      for (const [key, item] of submitted) if (item.ids.some((id) => !availableIds.has(id))) submitted.delete(key);
-      for (const id of groupings.keys()) if (!availableIds.has(id)) groupings.delete(id);
+      const available = new Map(eligible.map(asset => [asset.id, asset]));
+      if (rawReview?.dataset.assets.some(a => !selected.has(a.id) || available.get(a.id) !== a)) clearReview();
+      for (const [key, item] of submitted) if (item.ids.some((id) => !available.has(id))) submitted.delete(key);
+      for (const id of groupings.keys()) if (!available.has(id)) groupings.delete(id);
       if (listChanged) renderSources();
       if (changed) invalidate();
       else updateButtons();
     }
 
-    function selectSources(ids) {
+    function clearReview() {
+      rawReview = null;
+      if (sourceOnly) processing.checked = true;
+      sourceOnly = false;
+    }
+
+    function selectSources(ids, workspace) {
       const requested = new Set(ids);
       selected = new Set(sources.filter((asset) => requested.has(asset.id)).map((asset) => asset.id));
+      clearReview();
+      rawReview = workspace?.rawReview ?? null;
+      if (workspace) {
+        // A workspace request starts a fresh complete report, independent of a previous brief or empty outline.
+        sourceOnly = Boolean(rawReview);
+        processing.checked = !sourceOnly;
+        if (sourceOnly) alignment.checked = experiment.checked = false;
+        for (const chapter of reportChapters(selectedSources(), { mergeMedia: false, rawReview,
+          evidence: processing.checked ? matchingEvidence() : [] })) omittedParts.delete(chapter.key);
+      }
       updateCheckboxes();
       invalidate();
     }
@@ -1021,6 +1064,10 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
     function addEvidence(dataset, evidence) {
       if (!evidence?.title) return;
       const ids = (dataset.assets ?? [dataset]).map((asset) => asset.id);
+      if (sourceOnly && ids.every(id => selected.has(id))) {
+        sourceOnly = false;
+        processing.checked = true;
+      }
       const token = evidence.stepId != null && evidence.stepId !== "" ? ["step", evidence.stepId] : ["title", evidence.title];
       submitted.set(JSON.stringify([dataset.family, dataset.id, token]), { ids, evidence });
       invalidate();
@@ -1039,6 +1086,9 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
 
     async function generateReport() {
       if (busy || generate.disabled) return;
+      const active = !rawReview && getReview?.();
+      const inlineReview = active && active.dataset.assets.length === selected.size &&
+        active.dataset.assets.every(a => selected.has(a.id)) ? active : null;
       const request = ++version;
       const chosen = selectedSources();
       const chapterSelection = new Map(chapters.map(chapter => [chapter.key, enabledParts(chapter)]));
@@ -1050,6 +1100,7 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
         ? "正在生成报告并抽查视频帧…" : "正在生成诊断报告…");
       try {
         const output = await buildReport(chosen, {
+          rawReview, inlineReview,
           allSources: sources,
           alignment: alignment.checked ? getAlignment?.() ?? null : undefined,
           experiment: experiment.checked ? getExperiment?.() ?? null : undefined,
@@ -1108,16 +1159,19 @@ document.querySelector("[data-report-jump]")?.addEventListener("change", functio
     list.addEventListener("change", event => {
       const input = event.target;
       if (!input.matches("[data-report-source]")) return;
+      clearReview();
       if (input.checked) selected.add(input.value);
       else selected.delete(input.value);
       invalidate();
     });
     selectAll.addEventListener("click", () => {
+      clearReview();
       selected = new Set(sources.map(asset => asset.id));
       updateCheckboxes();
       invalidate();
     });
     clear.addEventListener("click", () => {
+      clearReview();
       selected.clear();
       updateCheckboxes();
       invalidate();

@@ -185,7 +185,7 @@
     function target(stage) {
       if (!lab) return null;
       if (stage === "overview") return guide;
-      if (stage === "settings") return lab.querySelector(".dbt-processing, .ti-settings, [data-av-form], [data-study-main], [data-mm-strategy]") || lab;
+      if (stage === "settings") return lab.querySelector(".dbt-processing, [data-recipes], .ti-settings, [data-av-form], [data-study-main], [data-mm-strategy]") || lab;
       if (stage === "result") {
         const options = lab.querySelectorAll('.dbt-result:not(:empty), [data-ti-results]:not([hidden]), [data-av-result]:not([hidden]), [data-study-content]:not([hidden]), [data-mm-result]:not([hidden]), [data-i="result"]:not(:empty)');
         return options[options.length - 1] || null;
@@ -213,6 +213,7 @@
       return latestResult?.matches("[data-study-content]") ? lab.querySelector(".study-nav") ?? latestResult : latestResult;
     }
     function go(stage) {
+      if (stage === "result") updateResult();
       const node = stage === "result" ? resultAnchor() : target(stage);
       if (!node) return;
       const focus = node.matches("input,select") ? node : node.querySelector("h3,h4,legend") || node;
@@ -229,6 +230,7 @@
       go("settings");
     });
     return {
+      go,
       setDataset(dataset, activeLab) {
         observer.disconnect();
         lab = activeLab;

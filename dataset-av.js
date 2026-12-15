@@ -1751,7 +1751,7 @@
     }
 
     async function run(event) {
-      event.preventDefault();
+      event?.preventDefault();
       if (!asset || activeJob) return;
       const action = value('action');
       let settings;
@@ -1874,7 +1874,25 @@
         status(error.message || '操作失败。', true);
       }
     });
-    return { setDataset };
+    return { setDataset, async applyPreset(plan, executeNow) {
+      if (activeJob || !asset) throw new Error('请先确认已选择可读取的文件，且当前任务已完成。');
+      clearResult();
+      const offset = !isAudio && value('offset');
+      $('form').reset();
+      if (!isAudio) control('offset').value = offset;
+      control('end').value = Math.min(30, asset.info.duration);
+      for (const [key, next] of Object.entries(plan)) {
+        const input = control(key);
+        if (input.type === 'checkbox') input.checked = next;
+        else input.value = next;
+      }
+      updateOptions();
+      status('');
+      if (executeNow) {
+        await run();
+        return Boolean(result);
+      }
+    } };
   }
 
   if (commonJS) module.exports = {

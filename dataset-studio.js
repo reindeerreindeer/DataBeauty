@@ -152,15 +152,41 @@
         try { await loadExample(view.querySelector("[data-dataset-example-choice]")?.value ?? family); }
         finally { demo.disabled = false; }
       });
-      view.querySelector("[data-dataset-report]").addEventListener("click", () => {
+      const reportButton = view.querySelector("[data-dataset-report]");
+      reportButton.title = "处理前直接生成完整的原始数据分析，运行后可随报告核对处理结果";
+      reportButton.addEventListener("click", async () => {
         if (!state.dataset) return;
-        const evidence = state.workbench?.getReportEvidence?.();
-        if (evidence) onDiagnostic?.(state.dataset, evidence);
-        openReport(state.dataset.assets.map((asset) => asset.id));
+        const dataset = state.dataset;
+        const rawReview = activeReview();
+        if (!rawReview) {
+          const evidence = state.workbench?.getReportEvidence?.();
+          if (evidence) onDiagnostic?.(dataset, evidence);
+        }
+        reportButton.disabled = true;
+        try { await openReport(dataset.assets.map(asset => asset.id), { rawReview }); }
+        finally { reportButton.disabled = !state.dataset; }
       });
       view.querySelector("[data-dataset-play]")?.addEventListener("click", () => {
         if (state.dataset) openDashboard(state.dataset.id);
       });
+    }
+
+    function activeReview() {
+      const state = views.get(current);
+      const dataset = state.dataset;
+      if (!dataset || !state.view.querySelector("[data-stage=result]").disabled) return null;
+      const signature = state.signature;
+      return {
+        dataset,
+        read: async () => {
+          if (signature !== state.signature) throw new Error("当前工作台的数据已变化，请重新选择数据后生成。");
+          return dataset.assets[0]?.indexed ? {} : await state.workbench.reviewInput?.() ?? {};
+        },
+        back() {
+          selectFamily(dataset.family, dataset.id);
+          state.navigator.go("settings");
+        }
+      };
     }
 
     function display(family, preference = "") {
@@ -190,7 +216,9 @@
         state.signature = signature;
         state.workbench?.setDataset(indexed ? null : selected);
         state.indexedView?.setDataset(indexed ? selected.assets[0] : null);
-        state.navigator.setDataset(selected, indexed ? state.indexedLab : state.lab);
+        const activeLab = indexed ? state.indexedLab : state.lab;
+        root.DataBeautyPresets.mount(activeLab, selected, indexed ? state.indexedView : state.workbench, state.navigator.go);
+        state.navigator.setDataset(selected, activeLab);
       }
     }
 
@@ -228,6 +256,7 @@
     selectFamily(current);
     return {
       setSources(next) { sources = next; display(current); },
+      activeReview,
       selectFamily
     };
   }
