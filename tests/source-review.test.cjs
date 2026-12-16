@@ -20,6 +20,16 @@ test("Multi-select orders row edits before independent analyses regardless of cl
   assert.equal(presets.selectionPlan(picked.slice(0, 2)).chainLength, 0);
 });
 
+test("All 13 manual table operations survive combination and column-changing results stay independent", () => {
+  const names = ["validate", "dedupe", "coerce", "impute", "outliers", "balance", "scale", "geography",
+    "encode", "correlation", "discretize", "pca", "select"];
+  const plan = presets.selectionPlan(names.map(operation => ({ name: operation, settings: { operation } })));
+  assert.deepEqual(plan.batch.slice(0, plan.chainLength).map(item => item.name),
+    ["coerce", "validate", "dedupe", "impute", "outliers", "geography", "balance", "scale"]);
+  assert.deepEqual(plan.batch.slice(plan.chainLength).map(item => item.name),
+    ["correlation", "discretize", "encode", "pca", "select"]);
+});
+
 test("Compatible presets merge, while differing preprocessing choices are explicit alternatives", () => {
   const choices = family => presets.recommendations({family, assets: [{}]});
   const [cloud, topic, chunk] = choices("text");

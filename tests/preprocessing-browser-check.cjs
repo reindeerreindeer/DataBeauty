@@ -16,6 +16,62 @@ const checks = {
 };
 const address = process.env.DATABEAUTY_URL || pathToFileURL(path.resolve(__dirname, "../dist/index.html")).href;
 
+async function checkManualSteps(page) {
+  await page.goto(address);
+  await page.locator("#files").setInputFiles({
+    name: "单列读数.csv", mimeType: "text/csv", buffer: Buffer.from("金额\n1\n2\n4\n3\n6\n90\n")
+  });
+  const view = page.locator("#dataset-view-table");
+  const card = view.locator("[data-recipes]:visible"), form = view.locator(".dbt-form");
+  const operation = form.locator("[name=operation]"), toggle = form.locator("[data-table-step]");
+  const step = name => card.locator('[data-recipe-step="' + name + '"]');
+  await card.waitFor();
+  assert.equal(await card.getByRole("checkbox").count(), 4);
+  assert.equal(await operation.locator("option").count(), 13);
+  await card.getByRole("checkbox", { name: "异常值标记" }).check();
+  await form.locator("[name=factor]").fill("2.3");
+  await card.getByRole("checkbox", { name: "Z-score 标准化" }).check();
+  assert.ok(await operation.isEnabled() && await operation.isVisible());
+  await operation.selectOption("impute");
+  assert.equal(await card.locator(":checked").count(), 2);
+  await form.locator("[name=method]").selectOption("mean");
+  await operation.selectOption("outliers");
+  assert.equal(await form.locator("[name=factor]").inputValue(), "2.3");
+  await step("缺失值处理").click();
+  assert.equal(await form.locator("[name=method]").inputValue(), "mean");
+  assert.equal(await card.locator("[data-recipe-step]").count(), 3);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await operation.isVisible());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await form.locator("button[type=submit]").click();
+  await view.locator(".recipe-outputs").waitFor();
+  assert.equal(await view.locator(".recipe-outputs button").count(), 3);
+  assert.match(await view.locator(".dbt-result").innerText(), /方法 均值[\s\S]*阈值倍数 2.3/);
+  await toggle.click();
+  assert.equal(await step("缺失值处理").count(), 0);
+  assert.equal(await card.locator(":checked").count(), 2);
+  await card.locator("[data-recipe-clear]").click();
+  await operation.selectOption("discretize");
+  await form.locator("[name=bins]").fill("3");
+  await toggle.click();
+  await operation.selectOption("encode");
+  await form.locator("[name=method]").selectOption("ordinal");
+  await operation.selectOption("discretize");
+  assert.equal(await form.locator("[name=bins]").inputValue(), "3");
+  assert.equal(await card.locator(":checked").count(), 0);
+  await card.locator("[data-recipe-run]").click();
+  assert.equal(await view.locator(".recipe-outputs button").count(), 2);
+  assert.match(await view.locator(".recipe-outputs").innerText(), /类别编码/);
+  await card.getByRole("checkbox", { name: "等频分箱" }).check();
+  assert.equal(await step("离散化分箱").count(), 0);
+  assert.equal(await step("类别编码").count(), 1);
+  await card.locator("[data-recipe-clear]").click();
+  assert.equal(await card.locator("[data-recipe-step]").count(), 0);
+  assert.ok(await operation.isEnabled());
+  await page.setViewportSize({ width: 1366, height: 810 });
+  console.log("Verified table operation picker, mixed and manual-only runs, edits, replacement and removal.");
+}
+
 async function check() {
   const browser = await chromium.launch({ executablePath: process.env.DATABEAUTY_BROWSER, args: ["--disable-gpu"] });
   try {
@@ -24,6 +80,7 @@ async function check() {
     page.on("pageerror", error => errors.push(error.message));
     page.setDefaultTimeout(60000);
     const preview = page.locator("#report-preview");
+    await checkManualSteps(page);
     let total = 0;
     for (const [family, [title, ...terms]] of Object.entries(checks)) {
       await page.setViewportSize({ width: 1366, height: 810 });
