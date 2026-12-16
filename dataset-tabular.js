@@ -1972,10 +1972,16 @@
       return input;
     }
 
-    const operation = isTime ? null : field(selectors, "操作", { options: operations, value: "impute" });
+    const operation = isTime ? null : field(selectors, "自选预处理操作（" + operations.length + " 种）", { options: operations, value: "impute" });
     const sourceChoice = isTime ? null : field(selectors, "处理输入", { options: [["source", "原始数据"]] });
+    const stepToggle = isTime ? null : makeButton(document, "加入已选步骤");
+    const stepHint = isTime ? null : makeElement(document, "p", "dbt-step-hint muted");
     if (operation) {
       operation.name = "operation";
+      selectors.classList.add("dbt-operation-picker");
+      stepToggle.dataset.tableStep = "";
+      stepToggle.hidden = true;
+      selectors.append(stepToggle, stepHint);
       const sections = [
         ["核查与清洗", ["validate", "coerce", "dedupe", "impute", "outliers", "geography"]],
         ["变换与建模准备", ["scale", "encode", "discretize", "balance"]],
@@ -2209,6 +2215,7 @@
     }
 
     function renderTableSettings(remember = false) {
+      form.classList.toggle("dbt-previous-input", sourceChoice.value === "previous");
       const previous = remember ? readTableSettings() : {};
       controls = Object.create(null);
       userControls.replaceChildren();
@@ -2678,7 +2685,19 @@
     function resetRecipes() {
       processing.querySelector("[data-recipes]")?.dispatchEvent(new Event("reset-recipes"));
     }
-    for (const select of [operation, sourceChoice]) select?.addEventListener("change", () => {
+    function chooseOperation(toggle) {
+      const recipes = processing.querySelector("[data-recipes]");
+      if (!recipes || (!toggle && !recipes.hasAttribute("data-has-steps"))) return false;
+      recipes.dispatchEvent(new CustomEvent("table-operation", { detail: {
+        operation: operation.value, name: operation.selectedOptions[0].textContent, toggle,
+      } }));
+      return true;
+    }
+    stepToggle?.addEventListener("click", () => chooseOperation(true));
+    operation?.addEventListener("change", () => {
+      if (!chooseOperation(false)) renderTableSettings();
+    });
+    sourceChoice?.addEventListener("change", () => {
       resetRecipes();
       renderTableSettings();
     });
@@ -2727,14 +2746,22 @@
 
     return {
       reviewInput() { return isTime ? readTimeSettings() : {}; },
-      setBatchMode(enabled) {
+      setBatchMode(enabled, count) {
         if (isTime) return;
         execute.textContent = enabled ? "运行已选步骤" : "运行处理";
-        operation.disabled = sourceChoice.disabled = enabled;
+        sourceChoice.disabled = enabled;
+        stepToggle.hidden = false;
+        stepToggle.textContent = count ? "移除当前步骤" : "加入已选步骤";
+        stepHint.textContent = count ?
+          "从下拉框选择新操作即可加入步骤。选择已加入的操作可继续调参。" :
+          "可直接运行单项。想组合多步，先将当前操作加入已选步骤，再选择其他操作。";
         if (!enabled) sourceChoice.options[0].textContent = "原始数据";
       },
-      readPreset() {
+      readPreset(selectedOperation) {
         const settings = readTableSettings();
+        // A change event has already switched the picker, but the controls still
+        // describe the outgoing step until configure() builds the incoming form.
+        if (selectedOperation) settings.operation = selectedOperation;
         return { settings, summary: configurationSummary(source, settings), invalid: !form.checkValidity() };
       },
       applyPreset(plan, { editing = false, previousStep, previousPlan } = {}) {
@@ -2753,7 +2780,7 @@
           this.configure(plan, true);
           if (editing) {
             sourceChoice.options[0].textContent = previousStep ? "「" + previousStep + "」的输出" : "原始数据";
-            message("不同步骤可单独调整。清空勾选后可自由选择其他操作。");
+            message("");
           }
         }
       },
@@ -2842,6 +2869,9 @@
         execute.disabled = !source.columns.length;
         if (isTime) renderTimeSettings();
         else {
+          stepToggle.hidden = true;
+          stepHint.textContent = "";
+          sourceChoice.disabled = false;
           execute.textContent = "运行处理";
           operation.value = "impute";
           setOptions(sourceChoice, [["source", "原始数据"]]);

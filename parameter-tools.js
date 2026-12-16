@@ -156,7 +156,8 @@
             <button type="button" class="button secondary small" data-param-save>保存预设</button></div>
         </details>
       </div><p data-param-status role="status" aria-live="polite"></p>`;
-    const anchor = family === "multimodal" ? container.querySelector(".modal-grid") : container;
+    const anchor = family === "multimodal" ? container.querySelector(".modal-grid") :
+      family === "table" ? container.querySelector(".workflow-method") : container;
     anchor.before(toolbar);
     const get = key => toolbar.querySelector("[data-param-" + key + "]");
     const search = get("search"), only = get("only"), favorites = get("favorites"), select = get("preset"), name = get("name");

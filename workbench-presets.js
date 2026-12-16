@@ -125,8 +125,10 @@
   }
 
   // Field order stays fixed in the picker. Execution order is independent of click order.
-  const steps = ["validate", "dedupe", "impute", "outliers", "balance", "scale"];
-  const analyses = ["correlation", "discretize", "pca"];
+  const steps = ["coerce", "validate", "dedupe", "impute", "outliers", "geography", "balance", "scale"];
+  // Each independent output starts from the cleaned table. In particular, one-hot
+  // encoding and feature selection can change the indices of the source columns.
+  const analyses = ["correlation", "discretize", "encode", "pca", "select"];
 
   function conflicts(a, b) {
     if (a.operation && b.operation) return a.operation === b.operation;
@@ -212,7 +214,8 @@
       grid.append(label);
       return box;
     });
-    const selected = () => options.filter((_, i) => boxes[i].checked);
+    const manual = new Map();
+    const selected = () => [...options.filter((_, i) => boxes[i].checked), ...manual.values()];
     let prepared = false;
     // Table and AV workbenches edit one operation at a time. Keep a separate draft
     // per choice (two video presets can even use the same action).
@@ -221,7 +224,7 @@
     let current = null;
     let previousPlan = null;
     function saveDraft() {
-      if (current && prepared) drafts.set(current, workbench.readPreset());
+      if (current && prepared) drafts.set(current, workbench.readPreset(current.settings.operation));
     }
     function showSteps(batch) {
       editor.hidden = !batch;
@@ -231,7 +234,7 @@
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.recipeStep = entry.name;
-        button.textContent = (index + 1) + " · " + entry.name;
+        button.textContent = (index + 1) + " · " + entry.name + (entry.manual ? "（自选）" : "");
         button.setAttribute("aria-pressed", String(entry === current));
         button.addEventListener("click", () => {
           if (entry !== current) apply(false, [], entry);
@@ -246,10 +249,12 @@
       const count = entries.length;
       const plan = selectionPlan(entries);
       ui.toggleAttribute("data-batch", Boolean(plan.batch));
-      workbench.setBatchMode?.(Boolean(plan.batch));
+      ui.toggleAttribute("data-has-steps", count > 0);
+      workbench.setBatchMode?.(Boolean(plan.batch), count);
+      clear.textContent = manual.size ? "清空已选" : "清空勾选";
       clear.disabled = !count;
       run.textContent = count ? "运行已选（" + count + "）" : "一键演示";
-      get("count").textContent = count ? "已勾选 " + count + " 项" :
+      get("count").textContent = manual.size ? "已选 " + count + " 项，含自选 " + manual.size + " 项" : count ? "已勾选 " + count + " 项" :
         "勾选即套用" + (dataset.assets[0]?.indexed || boxes.length === 1 ? "" : " · 可多选");
       get("settings").textContent = (count > 1 ? plan.summary || "已合并所选参数，可在下方调整。" :
         (count ? "" : "默认演示「" + options[0].name + "」 · ") + (entries[0] || options[0]).summary) + range;
@@ -307,7 +312,8 @@
         if (!ui.isConnected) return;
         if (!execute) {
           status.textContent = (replaced.length ? "已替换不兼容的「" + replaced.join("、") + "」。" : "") +
-            (plan.batch ? "正在调整「" + current.name + "」。切换步骤会保留修改，运行时应用全部已选步骤。" : "已套用，尚未运行。");
+            (plan.batch ? "正在调整「" + current.name + "」。切换步骤会保留修改。" :
+              current?.manual ? "已加入自选步骤，尚未运行。" : "已套用，尚未运行。");
           return;
         }
         status.textContent = "正在运行…";
@@ -333,11 +339,35 @@
     }
 
     describe();
+    // The table operation picker stays independent of data-dependent suggestions.
+    // Re-entering an operation opens its existing draft instead of adding a duplicate.
+    if (dataset.family === "table" && !dataset.assets[0]?.indexed) {
+      ui.addEventListener("table-operation", event => {
+        const { operation, name, toggle } = event.detail;
+        const existing = selected().find(entry => entry.settings.operation === operation);
+        if (existing) {
+          if (!toggle) return apply(false, [], existing);
+          if (existing.manual) manual.delete(operation);
+          else boxes[options.indexOf(existing)].checked = false;
+          return apply(false);
+        }
+        const entry = option(name, { operation }, "自选「" + name + "」。", "按下方设置执行。");
+        entry.manual = true;
+        if (toggle) drafts.set(entry, workbench.readPreset(operation));
+        manual.set(operation, entry);
+        apply(false, [], entry);
+      });
+    }
     ui.addEventListener("input", event => event.stopPropagation());
     ui.addEventListener("change", event => {
       event.stopPropagation();
       const box = event.target;
       const replaced = [];
+      const op = options[box.value].settings.operation;
+      if (box.checked && manual.has(op)) {
+        replaced.push(manual.get(op).name);
+        manual.delete(op);
+      }
       if (box.checked) boxes.forEach((other, i) => {
         if (box !== other && other.checked && conflicts(options[box.value].settings, options[i].settings)) {
           other.checked = false;
@@ -349,6 +379,7 @@
     function reset() {
       if (!selected().length) return;
       for (const box of boxes) box.checked = false;
+      manual.clear();
       apply(false);
     }
     clear.addEventListener("click", reset);
