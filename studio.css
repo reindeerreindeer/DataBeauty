@@ -162,6 +162,29 @@ body { background: #e5eef8; }
 .asset-list > .empty-note { padding: 4px 5px; }
 .asset-group + .asset-group { margin-top: 10px; }
 .asset-group-title { padding: 3px 4px 4px; color: var(--muted); font-size: .78rem; font-weight: 740; overflow-wrap: anywhere; }
+.asset-folder { min-width: 0; margin: 4px 0; }
+.asset-folder > summary {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--accent);
+  background: var(--fog);
+  cursor: pointer;
+}
+.asset-folder > summary::-webkit-details-marker { display: none; }
+.asset-folder > summary::before { content: "▶"; text-align: center; font-size: .7rem; }
+.asset-folder[open] > summary::before { transform: rotate(90deg); }
+.asset-folder > summary:hover, .asset-folder:has([aria-current=true]) > summary {
+  background: var(--sky);
+  border-color: var(--line-strong);
+}
+.asset-folder > .asset-item { margin: 4px 0 0 8px; }
+.asset-folder .asset-meta small { display: none; }
+.asset-folder .asset-select { min-height: 36px; }
 .asset-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; min-width: 0; }
 .asset-item + .asset-item { margin-top: 4px; }
 .asset-select {

@@ -63,7 +63,7 @@
   border-radius: 8px;
   scroll-margin-top: 55px;
 }
-.recipe-bar, .recipe-bar > div, .recipe-outputs {
+.recipe-bar, .recipe-bar > div, .recipe-outputs, .recipe-steps {
   display: flex;
   gap: 6px 10px;
   align-items: center;
@@ -79,7 +79,7 @@
   gap: 7px;
   margin: 10px 0;
 }
-.recipe-grid label, .recipe-outputs button {
+.recipe-grid label, .recipe-outputs button, .recipe-steps button {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -119,12 +119,13 @@
 .recommended-presets summary { cursor: pointer; color: #24558f; }
 .recommended-presets ol { padding-left: 1.4em; margin: 6px 0 0; }
 .recommended-presets li { margin-top: 4px; overflow-wrap: anywhere; }
-/* A single-operation form cannot represent a multi-step run. Keep progress and cancellation visible. */
-[data-recipes][data-batch] ~ :is(.dbt-form, [data-parameter-tools]),
-[data-recipes][data-batch] ~ [data-av-form] > :not(.db-av-actions, [data-av-status]),
-[data-recipes][data-batch] ~ [data-av-form] [data-av-run],
-[data-recipes][data-batch] ~ [data-av-form]:not([aria-busy=true]):not(:has(.is-error)) {
-  display: none;
+.recipe-steps { border-top: 1px solid #c5d9f0; margin-top: 10px; padding-top: 10px; }
+.recipe-steps button { min-height: 34px; padding: 6px 9px; font-size: .81rem; }
+.recipe-steps button:hover { border-color: #729dcc; }
+.recipe-steps button[aria-pressed=true] {
+  color: white;
+  background: #285b99;
+  border-color: #285b99;
 }
 .recommended-presets p { margin: 6px 0 0; font-size: .86rem; line-height: 1.55; overflow-wrap: anywhere; }
 .recommended-presets p:empty { display: none; }

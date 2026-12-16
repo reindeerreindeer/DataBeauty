@@ -1550,7 +1550,7 @@
         split: '生成分离音轨', normalize: '应用归一化', slice: '生成切片',
         scan: '扫描场景切点', frames: '生成抽帧', frame: '预览重组帧', clip: '生成视频片段',
       };
-      $('run').textContent = titles[action];
+      $('run').textContent = host.querySelector('[data-recipes][data-batch]') ? '运行已选步骤' : titles[action];
     }
 
     function showAsset(next) {
@@ -1803,7 +1803,13 @@
       status('已保存为表格数据集。');
     }
 
-    $('form').addEventListener('submit', run);
+    $('form').addEventListener('submit', event => {
+      const batch = host.querySelector('[data-recipes][data-batch] [data-recipe-run]');
+      if (batch) {
+        event.preventDefault();
+        batch.click();
+      } else run(event);
+    });
     $('select').addEventListener('change', () => showAsset(findAsset($('select').value)));
     $('form').addEventListener('change', (event) => {
       const key = event.target.dataset.avField;
@@ -1877,9 +1883,7 @@
         status(error.message || '操作失败。', true);
       }
     });
-    return { setDataset, applyPreset(plan) {
-      if (activeJob || !asset) throw new Error('请先确认已选择可读取的文件，且当前任务已完成。');
-      clearResult();
+    function fillPreset(plan) {
       const offset = !isAudio && value('offset');
       $('form').reset();
       if (!isAudio) control('offset').value = offset;
@@ -1890,6 +1894,18 @@
         else input.value = next;
       }
       updateOptions();
+    }
+    return { setDataset, setBatchMode: updateOptions, readPreset() {
+      const settings = {};
+      for (const input of $('form').querySelectorAll('[data-av-field]')) {
+        const key = input.dataset.avField;
+        if (key !== 'offset') settings[key] = input.type === 'checkbox' ? input.checked : input.value;
+      }
+      return { settings };
+    }, applyPreset(plan, { editing = false } = {}) {
+      if (activeJob || !asset) throw new Error('请先确认已选择可读取的文件，且当前任务已完成。');
+      if (!editing) clearResult();
+      fillPreset(plan);
       status('');
     }, async runPreset() {
       return Boolean(await run());
@@ -1900,15 +1916,21 @@
         renderResult(outputs[index].report);
         root.DataBeautyPresets.resultPicker($('result'), outputs, index, show);
       }
-      for (const entry of batch) {
-        this.applyPreset(entry.settings);
-        const report = await run(null, entry.name);
-        if (original !== asset) return false;
-        if (!report) {
-          if (outputs.length) show(0);
-          return false;
+      const editing = this.readPreset().settings;
+      try {
+        for (const entry of batch) {
+          fillPreset(entry.settings);
+          const report = await run(null, entry.name);
+          if (original !== asset) return false;
+          if (!report) {
+            status('「' + entry.name + '」' + $('status').textContent, true);
+            if (outputs.length) show(0);
+            return false;
+          }
+          outputs.push({ name: entry.name, report });
         }
-        outputs.push({ name: entry.name, report });
+      } finally {
+        if (original === asset) fillPreset(editing);
       }
       show(0);
       return true;

@@ -308,8 +308,36 @@
     return scaled;
   }
 
-  function decompose(points, period, timeOrigin) {
-    if (period === 0) return null;
+  // Compare trend + season and trend × season on the same observations and scale.
+  // These are descriptive fit errors, not forecast errors or a test of seasonality.
+  function chooseSeasonality(values, trend, offsets, factors) {
+    const additive = { recommended: 'additive' };
+    if (values.some(x => x <= 0)) return { ...additive, reason: '处理后含零值或负值。乘性分解要求所有读数严格大于 0。' };
+    if (!factors) return { ...additive, reason: '趋势接近零或数值跨度过大，无法稳定估计季节因子。' };
+    let base = 0, add = 0, multiply = 0, count = 0;
+    for (let i = 0; i < values.length; i++) {
+      if (trend[i] === null) continue;
+      const phase = i % offsets.length;
+      const deviation = values[i] - trend[i];
+      base += Math.abs(deviation);
+      add += Math.abs(deviation - offsets[phase]);
+      multiply += Math.abs(values[i] - trend[i] * factors[phase]);
+      count++;
+    }
+    if (count < 2 * offsets.length) return { ...additive, reason: '去掉两端不完整的窗口后，不足两个周期可供比较，优先用加性分解。' };
+    if (base <= count * 1e-12 || Math.min(add, multiply) >= base * 0.9) {
+      return { ...additive, reason: '在当前周期下，季节项对趋势拟合的改善较小，建议复核周期。' };
+    }
+    if (add > count * 1e-12 && multiply <= add * 0.9) {
+      return { recommended: 'multiplicative', reason: '读数均为正，季节波动更接近按比例变化。乘性拟合的平均绝对误差比加性低 ' +
+        ((1 - multiply / add) * 100).toFixed(1) + '%。' };
+    }
+    return { ...additive, reason: multiply > count * 1e-12 && add <= multiply * 0.9 ?
+      '季节波动更接近固定幅度。加性拟合的平均绝对误差比乘性低 ' + ((1 - add / multiply) * 100).toFixed(1) + '%。' :
+      '两种方法的拟合误差接近，优先用加性分解，便于按读数单位解释。' };
+  }
+
+  function decompose(points, period, timeOrigin, selection) {
     if (!Number.isInteger(period) || period < 2) return '季节周期应是至少为 2 的整数采样点数。';
     if (points.length < 2 * period) return '序列太短，季节分解至少需要两个完整周期。';
     if (points.some(point => point.value === null)) return '序列中仍有缺失值，补全后可进行季节分解。';
@@ -332,27 +360,46 @@
     const radius = Math.floor(period / 2);
     const trend = new Array(values.length).fill(null);
     const phaseSums = new Array(period).fill(0);
+    const ratios = new Array(period).fill(0);
+    let canMultiply = points.every(point => point.value > 0);
     const phaseCounts = new Array(period).fill(0);
     for (let i = radius; i < values.length - radius; i++) {
       // Even windows are centered between samples, so average adjacent windows.
       trend[i] = period % 2 ? windows[i - radius] : (windows[i - radius] + windows[i - radius + 1]) / 2;
       phaseSums[i % period] += values[i] - trend[i];
+      if (canMultiply && trend[i] > 0 && values[i] > 0) ratios[i % period] += values[i] / trend[i];
+      else canMultiply = false;
       phaseCounts[i % period]++;
     }
     const phaseMeans = phaseSums.map((total, phase) => total / phaseCounts[phase]);
     const seasonalCenter = mean(phaseMeans);
+    const offsets = phaseMeans.map(x => x - seasonalCenter);
+    let factors = null;
+    if (canMultiply) {
+      const averages = ratios.map((total, phase) => total / phaseCounts[phase]);
+      const center = mean(averages);
+      const normalized = averages.map(x => x / center);
+      if (normalized.every(x => x > 0 && Number.isFinite(x))) factors = normalized;
+    }
+    Object.assign(selection, chooseSeasonality(values, trend, offsets, factors));
+    const method = selection.requested === 'auto' ? selection.recommended : selection.requested;
+    const multiplicative = method === 'multiplicative';
+    if (multiplicative && !factors) {
+      return selection.reason + '请改选加性分解，或检查缩放方式与原始读数。';
+    }
     const components = values.map((value, index) => {
-      const seasonal = phaseMeans[index % period] - seasonalCenter;
+      const seasonal = (multiplicative ? factors : offsets)[index % period];
       const location = trend[index];
       return {
         trend: location === null ? null : location * magnitude,
-        seasonal: seasonal * magnitude,
-        residual: location === null ? null : (value - location - seasonal) * magnitude,
+        seasonal: multiplicative ? seasonal : seasonal * magnitude,
+        residual: location === null ? null : multiplicative ? (value / location) / seasonal : (value - location - seasonal) * magnitude,
       };
     });
     if (components.some(component => Object.values(component).some(value => value !== null && !Number.isFinite(value)))) {
       return '数值跨度过大，无法计算季节分解。';
     }
+    selection.method = method;
     points.forEach((point, index) => Object.assign(point, components[index]));
     return null;
   }
@@ -364,6 +411,7 @@
     imputation = 'none',
     scaling = 'none',
     period = 0,
+    decomposition = Number(period) === 0 ? 'none' : 'additive',
     maskRange = null,
   } = {}) {
     validateTable(table);
@@ -403,8 +451,10 @@
     }
     const mae = mean(absoluteErrors);
     if (mae !== null && !Number.isFinite(mae)) throw new Error('补全误差超出计算范围。');
-    const decompositionError = decompose(points, Number(period), timeOrigin);
-    return { points, invalidTime, missingCount, imputedCount, fit, mae, decompositionError, timeOrigin };
+    if (!['none', 'auto', 'additive', 'multiplicative'].includes(decomposition)) throw new Error('请选择有效的时序分解模式。');
+    const selection = decomposition === 'none' ? null : { requested: decomposition, recommended: null, method: null, reason: '' };
+    const decompositionError = selection ? decompose(points, Number(period), timeOrigin, selection) : null;
+    return { points, invalidTime, missingCount, imputedCount, fit, mae, decompositionError, decomposition: selection, timeOrigin };
   }
 
   function splitRows(rows, trainFraction) {

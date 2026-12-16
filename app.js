@@ -347,6 +347,35 @@
     }
   }
 
+  function assetGroupMarkup(key, group, expanded) {
+    const folders = new Map();
+    for (const asset of group.assets) {
+      // File pickers can omit the directory. Keep such selections within their import batch.
+      const path = asset.sourcePath || "";
+      const folder = path.slice(0, path.lastIndexOf("/") + 1).replace(/\/$/, "");
+      const type = asset.corpus ? "语料" : typeNames[asset.type];
+      const id = JSON.stringify([key, folder, type]);
+      if (!folders.has(id)) folders.set(id, { folder, type, items: [] });
+      folders.get(id).items.push(asset);
+    }
+    const singleLabel = group.assets[0].file?.name || group.assets[0].name;
+    const ownTitle = folders.size > 1 || (group.assets.length === 1 && group.label !== singleLabel);
+    const heading = ownTitle ? '<h4 class="asset-group-title">' + html(group.label) + '</h4>' : "";
+    const contents = Array.from(folders, ([id, { folder, type, items }]) => {
+      if (items.length === 1) return assetRow(items[0]);
+      const name = ownTitle && folder.startsWith(group.label + "/") ? folder.slice(group.label.length + 1) : folder;
+      const title = ownTitle ? (name && name !== group.label ? name : type) :
+        (folder && folder !== group.label && !folder.startsWith(group.label + "/") ? group.label + " / " + folder : folder || group.label);
+      const unit = { 图像: "张", 音频: "段", 视频: "段" }[type] || "项";
+      const count = (title === type ? "" : type + " · ") + integer.format(items.length) + " " + unit;
+      return '<details class="asset-folder" data-folder="' + html(id) + '"' + (expanded.has(id) ? " open" : "") + '>' +
+        '<summary title="' + html(title) + '"><span class="asset-meta"><strong>' + html(title) + '</strong>' +
+        '<span>' + count + '</span></span></summary>' +
+        items.map(assetRow).join("") + '</details>';
+    }).join("");
+    return '<section class="asset-group" data-label="' + html(group.label) + '">' + heading + contents + '</section>';
+  }
+
   function renderAssetLists(trackOverrides = {}) {
     const box = $("asset-list");
     $("asset-count").textContent = String(state.assets.length);
@@ -361,12 +390,10 @@
       if (!groups.has(key)) groups.set(key, { label, assets: [] });
       groups.get(key).assets.push(asset);
     }
-    box.innerHTML = state.assets.length ? [...groups.values()].map((group) => {
-      const singleLabel = group.assets[0].file?.name || group.assets[0].name;
-      const heading = group.assets.length === 1 && group.label === singleLabel ? "" :
-        '<h4 class="asset-group-title">' + html(group.label) + "</h4>";
-      return '<section class="asset-group">' + heading + group.assets.map(assetRow).join("") + "</section>";
-    }).join("") : '<p class="empty-note">尚未导入数据</p>';
+    const expanded = new Set([...box.querySelectorAll(".asset-folder")]
+      .filter(el => (el.dataset.beforeSearch ?? String(el.open)) === "true").map(el => el.dataset.folder));
+    box.innerHTML = state.assets.length ? Array.from(groups, ([key, group]) =>
+      assetGroupMarkup(key, group, expanded)).join("") : '<p class="empty-note">尚未导入数据</p>';
     filterAssets();
 
     const tables = state.assets.filter((asset) => asset.type === "table");
@@ -406,16 +433,26 @@
 
   function filterAssets() {
     const search = $("asset-search");
-    search.parentElement.hidden = state.assets.length < 5;
+    search.parentElement.hidden = state.assets.length < 5 && !$("asset-list").querySelector(".asset-folder");
     if (search.parentElement.hidden) search.value = "";
     const query = search.value.trim().toLowerCase();
     let visible = 0;
     for (const group of $("asset-list").querySelectorAll(".asset-group")) {
-      const heading = group.querySelector("h4")?.textContent.toLowerCase() || "";
+      const heading = group.dataset.label.toLowerCase();
       const before = visible;
       for (const row of group.querySelectorAll(".asset-item")) {
         row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
         if (!row.hidden) visible++;
+      }
+      for (const folder of group.querySelectorAll(".asset-folder")) {
+        folder.hidden = !folder.querySelector(".asset-item:not([hidden])");
+        if (query) {
+          folder.dataset.beforeSearch ??= String(folder.open);
+          folder.open = !folder.hidden;
+        } else if (folder.dataset.beforeSearch != null) {
+          folder.open = folder.dataset.beforeSearch === "true";
+          delete folder.dataset.beforeSearch;
+        }
       }
       group.hidden = visible === before;
     }

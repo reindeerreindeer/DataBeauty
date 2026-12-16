@@ -1130,7 +1130,7 @@
     return { typical, irregular, gaps };
   }
 
-  function resample(events, interval, method, timeOrigin, anchor) {
+  function resample(events, interval, method, timeOrigin, anchor, previewOnly) {
     if (!interval || !events.length) return events;
     const floatingTolerance = Math.max(0, 4 * Number.EPSILON * Math.abs(timeOrigin));
     if (interval <= floatingTolerance) throw new Error("采样间隔小于源时间的数值精度，请使用更大的间隔。");
@@ -1144,6 +1144,7 @@
     const slot = time => Math.max(0, gridIndex(time + offset));
     const length = 1 + slot(events.at(-1).time);
     if (length > 100000) throw new Error("此间隔将产生超过 100,000 个对齐点，请增大采样间隔。");
+    if (previewOnly && length > 20000) throw new Error("重采样后点数较多，将在运行时计算推荐方式和依据。");
     const bins = new Map();
     for (const event of events) {
       const index = slot(event.time);
@@ -1207,6 +1208,19 @@
   const decompositionComponents = [
     ["trend", "趋势项", "#245f89"], ["seasonal", "季节项", "#233d68"], ["residual", "残差项", "#2c43a8"],
   ];
+  const decompositionNames = { additive: "加性分解", multiplicative: "乘性分解" };
+  function decompositionFormula(method) {
+    return method === "multiplicative" ?
+      "处理值 = 趋势项 × 季节因子 × 残差因子。两项因子以 1 为基准，1.2 表示高出 20%。" :
+      "处理值 = 趋势项 + 季节项 + 残差项。季节项和残差项以 0 为基准，与处理值单位相同。";
+  }
+
+  function describeDecomposition(info) {
+    const recommendation = info.recommended ? "推荐" + decompositionNames[info.recommended] + "。" : "";
+    if (info.error) return recommendation + info.error;
+    const manual = info.requested !== "auto" ? "手动选择" + decompositionNames[info.method] + "。" : "";
+    return recommendation + manual + info.reason;
+  }
 
   function decompositionGuidance(error, count, period, skipped) {
     if (count < 2 * period) {
@@ -1227,15 +1241,15 @@
     timeIndex = -1, valueIndex, timeUnit = "s", duplicates = "mean", aggregation = "mean", interval = 0, anchor = "first",
     imputation = "none", maxGap = 0, scaling = "none", anomaly = "mark", anomalyFactor = 1.5, gapFactor = 2,
     windowSize = 0, windowStep = 1, period = 0, decomposition = Number(period) === 0 ? "none" : "additive",
-  } = {}, sourcePositions) {
+  } = {}, sourcePositions, previewOnly = false) {
     if (timeIndex !== -1 && timeIndex === valueIndex) throw new Error("时间字段和读数字段需要分别选择。");
     const tick = toNumber(interval);
     const gapMultiplier = toNumber(gapFactor);
     const gapLimit = toNumber(maxGap);
     const window = positiveInteger(windowSize, 0, 100000, "窗口点数");
     const step = window ? positiveInteger(windowStep, 1, 100000, "滑动步长") : 1;
-    if (decomposition !== "none" && decomposition !== "additive") throw new Error("请选择有效的时序分解模式。");
-    const seasonalPeriod = decomposition === "additive" ? positiveInteger(period, 2, 50000, "季节周期") : 0;
+    if (!["none", "auto", "additive", "multiplicative"].includes(decomposition)) throw new Error("请选择有效的时序分解模式。");
+    const seasonalPeriod = decomposition !== "none" ? positiveInteger(period, 2, 50000, "季节周期") : 0;
     if (tick === null || tick < 0) throw new Error("重采样间隔需要是非负数。");
     if (gapMultiplier === null || gapMultiplier <= 1) throw new Error("时间间隙倍数需大于 1。");
     if (gapLimit === null || gapLimit < 0) throw new Error("最大插补跨度需要是非负秒数。");
@@ -1258,7 +1272,7 @@
       if (duplicates === "keep") events.push(...group);
       else events.push({ time, ...timeAggregate(group, duplicates) });
     }
-    const aligned = resample(events, tick, aggregation, original.timeOrigin, anchor);
+    const aligned = resample(events, tick, aggregation, original.timeOrigin, anchor, previewOnly);
     const gapsInserted = aligned.filter(event => !event.count).length;
     const missingAligned = aligned.filter(event => event.raw === null).length;
     const cutoff = anomaly === "none" ? null :
@@ -1277,23 +1291,28 @@
       ? boundedTimeFills(staged, imputation, gapLimit, original.timeOrigin) : null;
     const prepared = Core.prepareSeries(fills?.table ?? staged, {
       valueIndex: 1, timeIndex: 0, imputation: fills || imputation === "drop" ? "none" : imputation,
-      scaling, period: seasonalPeriod,
+      scaling, period: seasonalPeriod, decomposition,
     });
+    const skipped = fills?.skipped.reduce((sum, row) => sum + row[3], 0) ?? 0;
+    const decompositionError = prepared.decompositionError
+      ? decompositionGuidance(prepared.decompositionError, prepared.points.length, seasonalPeriod, skipped) : null;
+    const info = seasonalPeriod ? { ...prepared.decomposition, error: decompositionError } : null;
+    if (previewOnly) return info;
     // Core anchors each invocation at its first observation. Restore the original axis after dropping leading records.
     const points = prepared.points.map(point => ({ ...point, time: input[point.row].time,
       imputed: fills ? input[point.row].value === null && point.filled !== null : point.imputed }));
     const imputedCount = points.filter(point => point.imputed).length;
     const remaining = points.filter(point => point.value === null).length;
-    const skipped = fills?.skipped.reduce((sum, row) => sum + row[3], 0) ?? 0;
     const used = new Set(table.columns);
     const readingName = table.columns[valueIndex];
     const headers = ["相对时间（秒）", readingName + " · 聚合后", readingName + " · 处理值",
       "源记录数", "异常标记", "已插补", "绝对时间（秒）", "源记录行号"]
       .map(name => uniqueColumn(used, name));
-    const decompositionError = prepared.decompositionError
-      ? decompositionGuidance(prepared.decompositionError, points.length, seasonalPeriod, skipped) : null;
     const decomposed = seasonalPeriod > 0 && !decompositionError;
-    if (decomposed) headers.push(...decompositionComponents.map(([, name]) => uniqueColumn(used, name)));
+    const methodLabel = decompositionNames[info?.method];
+    const components = info?.method === "multiplicative" ? decompositionComponents.map(([field, name, color]) =>
+      [field, field === "trend" ? name : name.replace("项", "因子"), color]) : decompositionComponents;
+    if (decomposed) headers.push(...components.map(([, name]) => uniqueColumn(used, name)), uniqueColumn(used, "分解方式"));
     headers.push(...table.columns);
     const rows = points.map(point => {
       const event = input[point.row];
@@ -1302,7 +1321,7 @@
         point.time, event.raw, point.value, event.count, Number(event.abnormal), Number(point.imputed),
         original.timeOrigin + point.time, event.row === null ? null : (sourcePositions?.[event.row] ?? event.row) + 1,
       ];
-      if (decomposed) row.push(point.trend, point.seasonal, point.residual);
+      if (decomposed) row.push(point.trend, point.seasonal, point.residual, methodLabel);
       row.push(...table.columns.map((_, index) => source?.[index] ?? null));
       return row;
     });
@@ -1325,8 +1344,10 @@
     if (duplicates !== "keep" && duplicateCount) notes.push("重复时间按" +
       aggregationMethods.find(([value]) => value === duplicates)?.[1] + "合并。其他原字段取代表行。");
     if (cutoff) notes.push("读数 IQR 边界为 " + display(cutoff[0]) + " 至 " + display(cutoff[1]) + "。");
-    if (decompositionError) notes.push("时序分解未执行。" + decompositionError);
-    if (decomposed) notes.push("按 " + display(seasonalPeriod) + " 点对处理后读数做加性季节分解。趋势和残差在序列两端因移动平均窗口不完整留空。");
+    if (decompositionError) notes.push("时序分解未执行。" + describeDecomposition(info));
+    if (decomposed) notes.push("按 " + display(seasonalPeriod) + " 点对处理后读数做" +
+      methodLabel.replace("分解", "季节分解") + "。" + describeDecomposition(info),
+      decompositionFormula(info.method) + "两端因移动平均窗口不完整，趋势与残差留空。");
     const windows = window ? summarizeWindows(points, window, step) : null;
     if (windows) {
       extras.push(windows);
@@ -1352,7 +1373,7 @@
     if (scaling !== "none") {
       metrics.push(["缩放中心", prepared.fit.center], ["缩放尺度", prepared.fit.scale]);
     }
-    const decompositionPlots = decomposed ? decompositionComponents.map(([field, label, color]) => line(label, times, [
+    const decompositionPlots = decomposed ? components.map(([field, label, color]) => line(label, times, [
       { label, color, values: points.map(point => point[field]) },
     ], timeIndex < 0 ? "原始行序（从 0 起）" : "相对时间（秒）")) : [];
 
@@ -1376,8 +1397,9 @@
       ["缺失处理", anomalyAdjusted.length, input.length, "插补 " + imputedCount + " 点，超限保留 " + skipped + " 点，仍缺失 " + remaining + " 点",
         optionLabel(timeImputationMethods, imputation) + (fills ? " · 最大跨度 " + display(gapLimit) + " 秒" : "")],
       ["数值缩放", points.length, points.length, scaling === "none" ? "保留量纲" : "按处理后读数拟合", optionLabel(scaleMethods, scaling)],
-      ["时序分解", points.length, points.length, seasonalPeriod ? (decomposed ? "已完成加性分解" : decompositionError) : "关闭",
-        seasonalPeriod ? "周期 " + display(seasonalPeriod) + " 点" : null],
+      ["时序分解", points.length, points.length, seasonalPeriod ? (decomposed ? "已完成" + methodLabel : decompositionError) : "关闭",
+        seasonalPeriod ? (decomposition === "auto" ? "自动推荐" : "手动" + decompositionNames[decomposition]) +
+          " · 周期 " + display(seasonalPeriod) + " 点" : null],
     ];
     if (windows) stageRows.push(["滑动窗口", points.length, windows.table.rows.length,
       "输出完整窗口", "每窗 " + window + " 点 · 步长 " + step + " 点"]);
@@ -1387,7 +1409,7 @@
       extras,
       stages,
       timeStats: { invalidTime: original.invalidTime, duplicateCount, aligned: aligned.length, imputedCount, skipped, remaining },
-      decomposition: seasonalPeriod ? { error: decompositionError, plots: decompositionPlots } : null,
+      decomposition: info ? { ...info, plots: decompositionPlots } : null,
       config: { timeIndex, valueIndex, timeUnit, duplicates, aggregation, interval: tick, anchor, imputation, maxGap: gapLimit, scaling,
         anomaly, anomalyFactor, gapFactor: gapMultiplier, windowSize: window, windowStep: step, decomposition, period: seasonalPeriod },
       evidence: report("时序数据预处理", notes, suggestions,
@@ -1436,8 +1458,9 @@
       return { label: group.label, result };
     });
     const first = parts[0].result;
-    const widest = parts.reduce((columns, { result }) => result.table.columns.length > columns.length ? result.table.columns : columns,
-      first.table.columns);
+    // Keep offsets and dimensionless factors in separate columns when groups use different models.
+    const widest = [...new Set(parts.flatMap(({ result }) =>
+      result.table.columns.slice(0, -table.columns.length))), ...table.columns];
     const groupingColumn = uniqueColumn(new Set(widest), "序列分组");
     const rows = [];
     const extrasByName = new Map();
@@ -1448,8 +1471,8 @@
     for (const { label, result } of parts) {
       const { table: output, timeStats, decomposition } = result;
       const metricsCount = output.columns.length - table.columns.length;
-      const padding = Array(widest.length - output.columns.length).fill(null);
-      for (const row of output.rows) rows.push([label, ...row.slice(0, metricsCount), ...padding, ...row.slice(metricsCount)]);
+      const indices = widest.slice(0, -table.columns.length).map(name => output.columns.indexOf(name));
+      for (const row of output.rows) rows.push([label, ...indices.map(i => i < 0 ? null : row[i]), ...row.slice(metricsCount)]);
       for (const item of result.extras) {
         if (!extrasByName.has(item.name)) extrasByName.set(item.name, extra(item.name, [groupingColumn, ...item.table.columns], []));
         for (const row of item.table.rows) extrasByName.get(item.name).table.rows.push([label, ...row]);
@@ -1458,7 +1481,7 @@
       if (decomposition?.error) decompositionFailures++;
       statusRows.push([label, result.stages.rows[0][1], output.rows.length, timeStats.invalidTime, timeStats.duplicateCount,
         timeStats.imputedCount, timeStats.skipped, timeStats.remaining,
-        decomposition?.error ?? (decomposition ? "完成" : "关闭")]);
+        decomposition?.error ?? (decomposition ? decompositionNames[decomposition.method] : "关闭")]);
       groupPlots.push({ label, plots: result.evidence.plots, decomposition });
     }
     const extras = [...extrasByName.values()];
@@ -1469,15 +1492,24 @@
       " 行，输出 " + rows.length + " 个时间点。",
     first.config.timeIndex === -1 ? "按组内原始行序等步长记录。" : "各组以自己的首个有效时刻为相对时间零点。"];
     if (invalid) notes.push("排除分组值为空的 " + invalid + " 行。");
-    const decomposition = first.decomposition ? { ...first.decomposition, error: decompositionFailures ?
+    const methods = [...new Set(groupPlots.map(group => group.decomposition?.method).filter(Boolean))];
+    const decomposition = first.decomposition ? { requested: first.config.decomposition,
+      method: methods.length > 1 ? "mixed" : methods[0] ?? null, error: decompositionFailures ?
       decompositionFailures + " 个分组未完成分解，原因见「分组处理统计」。" : null } : null;
+    const choices = [];
+    if (decomposition) {
+      notes.push(...methods.map(method => decompositionNames[method] + " · " + decompositionFormula(method)));
+      choices.push(detail([groupingColumn, "实际分解", "推荐与依据"], groupPlots.map(({ label, decomposition: info }) =>
+        [label, decompositionNames[info.method] || "未执行", describeDecomposition(info)]), "各组分解选择"));
+    }
     const suggestions = [...new Set(parts.flatMap(({ result }) => result.evidence.suggestions))];
     return {
       table: { columns: [groupingColumn, ...widest], rows }, extras, stages, groupPlots, decomposition,
       config: { ...first.config, groupIndex },
       evidence: report("时序数据预处理", notes, suggestions,
-        [summary, stages, ...extras.map(item => detail(item.table.columns, item.table.rows, item.name))],
-        first.evidence.plots.map(plot => ({ ...plot, title: parts[0].label + " · " + plot.title }))),
+        [summary, ...choices, stages, ...extras.map(item => detail(item.table.columns, item.table.rows, item.name))],
+        (methods.length ? methods.map(method => groupPlots.find(g => g.decomposition.method === method)) : [groupPlots[0]])
+          .flatMap(group => group.plots.map(plot => ({ ...plot, title: group.label + " · " + plot.title })))),
     };
   }
 
@@ -1903,6 +1935,7 @@
     let result = null;
     let batchResults = null;
     let controls = Object.create(null);
+    let recommendationTimer;
     const profiles = new WeakMap();
 
     function profile(table) {
@@ -2071,7 +2104,8 @@
     function previewScope() {
       const table = currentInput();
       if (!table) return;
-      const parts = [sourceChoice?.value === "previous" ? "接续第 " + result.history.length + " 步" : "原始数据",
+      const parts = [sourceChoice?.value === "previous" ? "接续第 " + result.history.length + " 步" :
+        sourceChoice?.disabled ? "按原始数据预估" : "原始数据",
         display(table.rows.length) + " 行"];
       if (isTime) {
         const cfg = readTimeSettings();
@@ -2079,8 +2113,9 @@
         if (column) parts.push("「" + name + "」缺失 " + display(column.missing) + " 行");
         if (cfg.groupIndex >= 0) parts.push("按「" + table.columns[cfg.groupIndex] + "」分别处理");
         if (cfg.interval > 0) parts.push("每 " + display(cfg.interval) + " 秒汇总一次");
-        if (cfg.decomposition === "additive" && cfg.period >= 2) parts.push("分解至少需 " + display(2 * cfg.period) + " 个等间隔点" +
+        if (cfg.decomposition !== "none" && cfg.period >= 2) parts.push("分解至少需 " + display(2 * cfg.period) + " 个等间隔点" +
           (cfg.interval > 0 ? "，每周期 " + display(cfg.period * cfg.interval) + " 秒" : ""));
+        previewDecomposition(table, cfg);
         if (cfg.windowSize > 0) parts.push("窗口 " + cfg.windowSize + " 点，步长 " + cfg.windowStep + " 点");
       } else {
         const cfg = readTableSettings();
@@ -2111,6 +2146,9 @@
       scope.textContent = parts.join(" · ");
     }
     form.addEventListener("change", previewScope);
+    if (isTime) form.addEventListener("input", event => {
+      if (event.target.type === "number") previewScope();
+    });
 
     function allFields(table) {
       return table.columns.map((name, index) => [index, name]);
@@ -2290,9 +2328,44 @@
     }
 
     function readTimeSettings() {
-      return Object.fromEntries(Object.entries(controls).map(([name, input]) => [
+      const settings = Object.fromEntries(Object.entries(controls).map(([name, input]) => [
         name, input.type === "number" || ["timeIndex", "valueIndex", "groupIndex"].includes(name) ? Number(input.value) : input.value,
       ]));
+      if (settings.decomposition === "auto" && !controls.period.value) settings.decomposition = "none";
+      return settings;
+    }
+
+    function previewDecomposition(table, settings) {
+      clearTimeout(recommendationTimer);
+      const note = decompositionControls.querySelector("[data-decomposition-recommendation]");
+      note.hidden = controls.decomposition.value === "none";
+      if (note.hidden) return;
+      if (!settings.period) {
+        note.textContent = controls.decomposition.value === "auto" ?
+          "填写季节周期后，将根据处理后的读数推荐分解方式。留空时跳过分解。" : "请填写一个周期包含的采样点数。";
+        return;
+      }
+      const deferred = "数据量较大，将在运行时逐组计算推荐方式和依据。";
+      if (table.rows.length > 20000) {
+        note.textContent = deferred;
+        return;
+      }
+      note.textContent = "正在比较分解方式…";
+      recommendationTimer = setTimeout(() => {
+        if (!note.isConnected) return;
+        try {
+          const groups = settings.groupIndex < 0 ? [{ table }] : partitionTimeGroups(table, settings.groupIndex).groups;
+          if (!groups.length) throw new Error("分组字段没有有效分组值。");
+          const lines = groups.slice(0, 3).map(group => {
+            const info = runTimeSeries(group.table, settings, group.positions, true);
+            return (group.label ? group.label + " · " : "") + describeDecomposition(info);
+          });
+          if (groups.length > 3) lines.push("预览前 3 组，运行后可核对全部 " + groups.length + " 组。");
+          note.textContent = lines.join("\n");
+        } catch (error) {
+          note.textContent = error.message;
+        }
+      }, 180);
     }
 
     function timeStageFields(section, title) {
@@ -2335,15 +2408,18 @@
 
       const options = timeStageFields(decompositionControls, "时序分解");
       const mode = control("decomposition", "分解模式", {
-        options: [["none", "关闭"], ["additive", "加性分解"]], value: demoPeriod ? "additive" : "none",
+        options: [["auto", "自动推荐"], ["additive", "加性分解"], ["multiplicative", "乘性分解"], ["none", "关闭"]], value: "auto",
       }, options);
       const period = control("period", "季节周期（点）", { value: demoPeriod, min: 2, max: 50000 }, options);
       const guidance = stationDemo
         ? "示例预设 30 分钟重采样与线性插值，日周期为 48 点。"
         : demoKey === "signal" ? "振动示例每秒采样 32 次，预设 32 点周期。"
         : "按一个周期包含的采样点数填写。每 30 分钟采样的日周期为 48 点。";
+      const recommendation = makeElement(document, "p", "dbt-recommendation");
+      recommendation.dataset.decompositionRecommendation = "";
+      recommendation.setAttribute("role", "status");
       decompositionControls.append(makeElement(document, "p", "dbt-decomposition-guide",
-        guidance + "分解要求处理后序列等间隔、无缺失，至少覆盖两个完整周期。"));
+        guidance + "分解需等间隔、无缺失，至少两个完整周期。波动幅度固定时用加性，随水平成比例变化且读数均为正时可用乘性。"), recommendation);
       const windowFields = timeStageFields(windowControls, "滑动窗口特征");
       const window = control("windowSize", "窗口点数", { value: 0, max: 100000, hint: "填 0 停用滑动窗口" }, windowFields);
       const step = control("windowStep", "窗口步长（点）", { value: 1, min: 1, max: 100000 }, windowFields);
@@ -2355,6 +2431,7 @@
         maxGap.disabled = !gapFillMethods.has(imputation.value);
         step.disabled = Number(window.value) <= 0;
         period.disabled = mode.value === "none";
+        period.required = mode.value !== "auto" && !period.disabled;
       }
       function updateFields() {
         const index = Number(indexControl.value);
@@ -2425,7 +2502,8 @@
         charts.replaceChildren();
         const group = current.groupPlots?.[Number(picker?.value ?? 0)];
         const plots = group?.plots ?? current.evidence.plots;
-        const componentPlots = (group ?? current).decomposition?.plots ?? [];
+        const info = (group ?? current).decomposition;
+        const componentPlots = info?.plots ?? [];
         const overview = plots.slice(0, plots.length - componentPlots.length);
         if (overview.length) {
           const grid = makeElement(document, "div", "dbt-result-plots");
@@ -2438,8 +2516,12 @@
           section.setAttribute("aria-label", title);
           const grid = makeElement(document, "div", "dbt-result-plots");
           grid.append(...componentPlots.map(plot => chartCard(document, plot)));
-          section.append(makeElement(document, "h4", null, title), grid);
+          section.append(makeElement(document, "h4", null, title + " · " + decompositionNames[info.method]),
+            makeElement(document, "p", "dbt-recommendation", describeDecomposition(info)),
+            makeElement(document, "p", "dbt-decomposition-guide", decompositionFormula(info.method)), grid);
           charts.append(section);
+        } else if (info?.error) {
+          charts.append(makeElement(document, "p", "dbt-recommendation", "未执行时序分解。" + describeDecomposition(info)));
         }
       }
       picker?.addEventListener("change", paint);
@@ -2602,7 +2684,9 @@
     });
     form.addEventListener("submit", event => {
       event.preventDefault();
-      run();
+      const batch = processing.querySelector("[data-recipes][data-batch] [data-recipe-run]");
+      if (batch) batch.click();
+      else run();
     });
     function recordResult(next, input, previous, summary) {
       const stepId = onRecord?.({ kind: isTime ? "time" : "table", title: next.evidence.title, previous: previous?.stepId,
@@ -2628,8 +2712,12 @@
         }
         renderResult();
         const output = "输出 " + display(result.table.rows.length) + " 行 × " + display(result.table.columns.length) + " 列。";
-        if (next.decomposition?.error) message(output + (next.groupPlots ? "" : "时序分解未执行。") + next.decomposition.error, true);
-        else message("已完成。" + output);
+        if (next.decomposition?.error) {
+          const warning = output + (next.groupPlots ? "" : "时序分解未执行。") + next.decomposition.error;
+          message(warning, true);
+          return { warning };
+        }
+        message("已完成。" + output);
         return true;
       } catch (error) {
         message(error.message, true);
@@ -2639,26 +2727,45 @@
 
     return {
       reviewInput() { return isTime ? readTimeSettings() : {}; },
-      applyPreset(plan) {
+      setBatchMode(enabled) {
+        if (isTime) return;
+        execute.textContent = enabled ? "运行已选步骤" : "运行处理";
+        operation.disabled = sourceChoice.disabled = enabled;
+        if (!enabled) sourceChoice.options[0].textContent = "原始数据";
+      },
+      readPreset() {
+        const settings = readTableSettings();
+        return { settings, summary: configurationSummary(source, settings), invalid: !form.checkValidity() };
+      },
+      applyPreset(plan, { editing = false, previousStep, previousPlan } = {}) {
         if (!source?.columns.length) throw new Error("请先选择有字段的数据表。");
         if (isTime) {
           const settings = { gapFactor: 2, duplicates: "mean", interval: 0, aggregation: "mean", anchor: "first",
             anomaly: "mark", anomalyFactor: 1.5, imputation: "none", maxGap: 0, scaling: "none",
             decomposition: "none", period: "", windowSize: 0, windowStep: 1, ...plan };
-          for (const [name, value] of Object.entries(settings)) controls[name].value = String(value);
+          for (const [name, value] of Object.entries(settings)) {
+            if (!previousPlan || previousPlan[name] !== plan[name]) controls[name].value = String(value);
+          }
           controls.interval.dispatchEvent(new Event("input"));
           previewScope();
           message("已保留当前时间、读数、单位和分组设置。");
-        } else this.configure(plan, true);
+        } else {
+          this.configure(plan, true);
+          if (editing) {
+            sourceChoice.options[0].textContent = previousStep ? "「" + previousStep + "」的输出" : "原始数据";
+            message("不同步骤可单独调整。清空勾选后可自由选择其他操作。");
+          }
+        }
       },
       runPreset() { return form.reportValidity() && run(); },
       runBatch({ batch, chainLength }) {
         // Compute first. A failing step must not publish a partial run or overwrite earlier output.
         let input = source;
-        const results = batch.map(({ name, settings }, index) => {
+        const results = batch.map(({ name, settings, invalid }, index) => {
+          if (invalid) throw new Error("请检查「" + name + "」中未填或超出范围的参数。");
           const { column, ...config } = settings;
           config.columns ??= Number.isInteger(column) ? [column] : [];
-          if (config.operation === "validate") config.action = "audit";
+          if (config.operation === "validate") config.action ??= "audit";
           try {
             const next = runTable(input, config);
             if (index < chainLength) input = next.table;
@@ -2675,7 +2782,7 @@
           return item;
         });
         result = batchResults.at(-1);
-        setOptions(sourceChoice, [["source", "原始数据"], ["previous", "上一轮处理结果"]], "source");
+        setOptions(sourceChoice, [["source", sourceChoice.options[0].textContent], ["previous", "上一轮处理结果"]], "source");
         renderResult();
         message("已完成 " + batch.length + " 项，可逐项查看或下载结果。");
         return true;
@@ -2704,12 +2811,22 @@
         if (chosen) {
           for (const box of form.querySelectorAll('input[name="fields"]')) box.checked = chosen.includes(Number(box.value));
         }
-        if (controls.indicators) controls.indicators.checked = true;
-        if (controls.action) controls.action.value = "audit";
+        if (controls.indicators) controls.indicators.checked = plan.indicators ?? true;
+        if (controls.action) controls.action.value = plan.action ?? "audit";
+        if (controls.rule && plan.rule) {
+          controls.rule.value = plan.rule;
+          controls.rule.dispatchEvent(new Event("change"));
+        }
+        for (const [name, input] of Object.entries(controls)) {
+          if (!Object.hasOwn(plan, name)) continue;
+          if (input.type === "checkbox") input.checked = Boolean(plan[name]);
+          else input.value = plan[name] ?? "";
+        }
         previewScope();
         message("已带入原始数据和建议参数，尚未执行。请核对后点击「运行处理」。");
       },
       setDataset(next) {
+        clearTimeout(recommendationTimer);
         dataset = next;
         source = next?.table ? normalizeTable(next.table) : null;
         result = null;
@@ -2725,6 +2842,7 @@
         execute.disabled = !source.columns.length;
         if (isTime) renderTimeSettings();
         else {
+          execute.textContent = "运行处理";
           operation.value = "impute";
           setOptions(sourceChoice, [["source", "原始数据"]]);
           renderTableSettings();
