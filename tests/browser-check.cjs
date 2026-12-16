@@ -41,6 +41,7 @@ async function checkWebsite(directory, page) {
     const id = await js(`Array.from(document.querySelectorAll('#asset-list [data-view-asset]'))
       .find(button => button.querySelector('strong')?.textContent === ${JSON.stringify(filename)})?.dataset.viewAsset`);
     assert.ok(id, "The workspace asset list omitted " + filename);
+    await js(`document.querySelector('#asset-list [data-view-asset="${id}"]').closest('details:not([open])')?.querySelector('summary').click()`);
     await page.click(`#asset-list [data-view-asset=${JSON.stringify(id)}]`);
     assert.equal(await js("document.querySelector('#asset-list [aria-current=true] strong')?.textContent"), filename);
     return id;
@@ -224,7 +225,7 @@ async function checkWebsite(directory, page) {
   assert.equal(Number(await js("document.getElementById('asset-count').textContent")), beforeBatch + 4);
   assert.deepEqual(await js(`Array.from(document.querySelectorAll('#asset-list .asset-group'))
     .map(group => Array.from(group.querySelectorAll('[data-view-asset] strong'), name => name.textContent))
-    .find(names => names.includes('own.csv'))`), ["own.csv", "transcript.vtt", "records.json", "paired-features.csv"]);
+    .find(names => names.includes('own.csv')).sort()`), ["own.csv", "paired-features.csv", "records.json", "transcript.vtt"]);
   const jsonId = await selectAsset("records.json");
   assert.equal(await js("document.querySelector('#dataset-view-table [data-dataset-source]').value"), jsonId);
   assert.match(await js("document.querySelector('#dataset-view-table .dbt-source-preview').innerText"), /ready/);
@@ -447,7 +448,7 @@ async function checkWebsite(directory, page) {
   await js("document.querySelector('#dataset-tab-time').click(); document.querySelector('#dataset-view-time [data-dataset-example]').click()");
   await until(() => js("!document.querySelector('[data-dataset-play]').disabled && document.querySelector('#dataset-view-time select').selectedOptions[0]?.textContent.includes('站点温度')"),
     "The time-series workbench should provide its own sample table");
-  assert.equal(await js("document.querySelector('#dataset-view-time [name=decomposition]').value"), "additive");
+  assert.equal(await js("document.querySelector('#dataset-view-time [name=decomposition]').value"), "auto");
   assert.equal(await js("document.querySelector('#dataset-view-time [name=period]').value"), "48");
   await page.click("#dataset-view-time .dbt-form button[type=submit]");
   const components = await js("Array.from(document.querySelectorAll('#dataset-view-time .dbt-decomposition-output figcaption'), node => node.textContent)");

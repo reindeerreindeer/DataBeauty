@@ -84,6 +84,7 @@ async function main() {
     assert.equal(record.settings.mode, "key");
     assert.equal(record.metrics.成功配对, 2);
     assert.equal(record.sources.length, 2);
+    await page.locator("#asset-list .asset-folder > summary").click();
     await page.locator("[data-remove-asset]").first().click();
     assert.equal(await field("result").isVisible(), false);
     assert.equal(await field("form").isVisible(), false);

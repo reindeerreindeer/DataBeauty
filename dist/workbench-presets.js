@@ -67,8 +67,8 @@
         if (station || signal) {
           const period = station ? 48 : 32;
           options.push(option("周期分解", { interval: station ? 1800 : 0, anchor: station ? "zero" : "first",
-            imputation: "linear", decomposition: "additive", period },
-            (station ? "按半小时取均值，日周期 48 点" : "按原始时刻采样，周期 32 点") + "。线性插值后做加性分解。",
+            imputation: "linear", decomposition: "auto", period },
+            (station ? "按半小时取均值，日周期 48 点" : "按原始时刻采样，周期 32 点") + "。线性插值后自动选择加性或乘性分解。",
             "比较趋势、季节项和残差。此示例未限制插补跨度，长断采需单独核实。"));
         }
         options.push(option("采样与异常核查", { duplicates: "keep" },
@@ -146,7 +146,7 @@
       return { batch: [...chain, ...separate], summary, chainLength: chain.length };
     }
     if (entries.length > 1 && entries[0].settings.action) {
-      return { batch: entries, summary: "各项分别使用当前文件的同一片段，运行后可切换查看和下载结果。" };
+      return { batch: entries, summary: "各项分别处理当前文件，可逐项调整片段和参数，运行后可切换查看和下载结果。" };
     }
     const settings = Object.assign({}, ...entries.map(e => e.settings));
     // Standalone chunking ranks terms by document coverage. A paired word-cloud choice takes precedence.
@@ -189,8 +189,9 @@
       '<button class="button primary small" type="button" data-recipe-run>一键演示</button></div></div>' +
       '<div class="recipe-grid" role="group" aria-label="选择推荐预设"></div>' +
       '<p data-recipe-settings></p><p data-recipe-check></p>' +
-      '<details hidden><summary>查看所选参数与复核方法</summary><ol></ol></details>' +
-      '<p data-recipe-status role="status"></p>';
+      '<details hidden><summary>查看预设默认值与复核方法</summary><ol></ol></details>' +
+      '<p data-recipe-status role="status"></p>' +
+      '<div class="recipe-steps" role="group" aria-label="调整已选步骤" hidden></div>';
     if (anchor.matches("h3,h4")) anchor.after(ui);
     else if (anchor.previousElementSibling?.matches("[data-parameter-tools]")) anchor.previousElementSibling.before(ui);
     else anchor.before(ui);
@@ -198,7 +199,7 @@
     const clear = get("clear"), run = get("run"), status = get("status");
     const grid = ui.querySelector(".recipe-grid"), more = ui.querySelector("details");
     const media = ["audio", "video"].includes(dataset.family);
-    const range = media ? " 取当前文件开头最多 30 秒。" :
+    const range = media ? " 默认取当前文件开头最多 30 秒。" :
       dataset.family === "text" ? " 沿用正文范围、个人词库和掩码设置。" : "";
     const boxes = options.map((entry, index) => {
       const label = document.createElement("label");
@@ -213,12 +214,39 @@
     });
     const selected = () => options.filter((_, i) => boxes[i].checked);
     let prepared = false;
+    // Table and AV workbenches edit one operation at a time. Keep a separate draft
+    // per choice (two video presets can even use the same action).
+    const drafts = new Map();
+    const editor = ui.querySelector(".recipe-steps");
+    let current = null;
+    let previousPlan = null;
+    function saveDraft() {
+      if (current && prepared) drafts.set(current, workbench.readPreset());
+    }
+    function showSteps(batch) {
+      editor.hidden = !batch;
+      editor.replaceChildren();
+      if (!batch) return;
+      batch.forEach((entry, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.recipeStep = entry.name;
+        button.textContent = (index + 1) + " · " + entry.name;
+        button.setAttribute("aria-pressed", String(entry === current));
+        button.addEventListener("click", () => {
+          if (entry !== current) apply(false, [], entry);
+          editor.children[index]?.focus({ preventScroll: true });
+        });
+        editor.append(button);
+      });
+    }
 
     function describe() {
       const entries = selected();
       const count = entries.length;
       const plan = selectionPlan(entries);
       ui.toggleAttribute("data-batch", Boolean(plan.batch));
+      workbench.setBatchMode?.(Boolean(plan.batch));
       clear.disabled = !count;
       run.textContent = count ? "运行已选（" + count + "）" : "一键演示";
       get("count").textContent = count ? "已勾选 " + count + " 项" :
@@ -240,43 +268,63 @@
       run.disabled = value;
       clear.disabled = value || !selected().length;
       for (const box of boxes) box.disabled = value;
+      for (const button of editor.children) button.disabled = value;
     }
 
-    async function apply(execute, replaced = []) {
+    async function apply(execute, replaced = [], preferred) {
       const entries = selected();
       const plan = describe();
       if (!entries.length) {
         prepared = false;
+        current = null;
+        previousPlan = null;
+        drafts.clear();
+        showSteps(null);
         status.textContent = "已取消勾选，下方参数可手动调整。";
         return;
       }
       const focus = document.activeElement;
       busy(true);
       try {
+        for (const choice of drafts.keys()) if (!entries.includes(choice)) drafts.delete(choice);
         if (!execute || !prepared) {
+          if (entries.includes(current)) saveDraft();
           prepared = false;
           lab.querySelector("[data-parameter-tools]")?.dispatchEvent(new Event("reset-filter"));
-          if (!plan.batch) await workbench.applyPreset(plan.settings);
+          if (workbench.readPreset && (media || dataset.family === "table")) {
+            current = preferred || (entries.includes(current) ? current : (plan.batch || entries)[0]);
+            const position = plan.batch?.indexOf(current);
+            const prior = position > 0 && plan.chainLength ? plan.batch[Math.min(position, plan.chainLength) - 1] : null;
+            workbench.applyPreset(drafts.get(current)?.settings ?? current.settings,
+              { editing: Boolean(plan.batch), previousStep: prior?.name });
+          } else {
+            await workbench.applyPreset(plan.settings, { previousPlan });
+            previousPlan = plan.settings;
+          }
           prepared = true;
+          showSteps(plan.batch);
         }
         if (!ui.isConnected) return;
         if (!execute) {
           status.textContent = (replaced.length ? "已替换不兼容的「" + replaced.join("、") + "」。" : "") +
-            (plan.batch ? "按预设参数批量运行。只勾选一项可微调参数。" : "已套用，尚未运行。");
+            (plan.batch ? "正在调整「" + current.name + "」。切换步骤会保留修改，运行时应用全部已选步骤。" : "已套用，尚未运行。");
           return;
         }
         status.textContent = "正在运行…";
+        if (plan.batch) {
+          saveDraft();
+          plan.batch = plan.batch.map(entry => ({ ...entry, ...drafts.get(entry) }));
+        }
         const ok = plan.batch ? await workbench.runBatch(plan) : await workbench.runPreset(plan.settings);
         if (!ui.isConnected) return;
         if (!ok) {
           status.textContent = "未完成，请核对运行提示和数据范围。";
           return;
         }
-        status.textContent = "已运行 " + entries.length + " 项，原始数据保持不变。";
+        status.textContent = ok.warning || ("已运行 " + entries.length + " 项，原始数据保持不变。");
         if (!ui.closest("[hidden]") && ui.getBoundingClientRect().bottom > 0 &&
             ui.getBoundingClientRect().top < innerHeight) navigate("result");
       } catch (error) {
-        prepared = false;
         status.textContent = error.message || "无法套用，请核对输入数据。";
       } finally {
         busy(false);
@@ -296,7 +344,7 @@
           replaced.push(options[i].name);
         }
       });
-      apply(false, replaced);
+      apply(false, replaced, box.checked ? options[box.value] : null);
     });
     function reset() {
       if (!selected().length) return;

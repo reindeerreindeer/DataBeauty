@@ -191,6 +191,66 @@ test('centered moving average decomposes a regular series without fabricating tr
   }
 });
 
+test('multiplicative factors have unit mean and reconstruct observations with odd and even cycles', () => {
+  for (const wave of [[0.8, 1.2], [0.6, 1, 1.4], [1, 1.3, 1, 0.7]]) {
+    const rows = Array.from({ length: 10 * wave.length }, (_, i) => [30 * wave[i % wave.length]]);
+    const series = core.prepareSeries({ columns: ['y'], rows }, {
+      valueIndex: 0, period: wave.length, decomposition: 'multiplicative',
+    });
+    assert.equal(series.decomposition.method, 'multiplicative');
+    assert.equal(series.decompositionError, null);
+    assert.equal(series.points[0].trend, null);
+    assert.equal(series.points.at(-1).residual, null);
+    series.points.forEach((p, i) => {
+      near(p.seasonal, wave[i % wave.length]);
+      if (p.trend == null) return;
+      near(p.trend, 30);
+      near(p.residual, 1);
+      near(p.trend * p.seasonal * p.residual, p.value);
+    });
+  }
+});
+
+test('automatic choice compares fits on the same scale and respects a manual override', () => {
+  const run = (relative, unit, decomposition = 'auto') => {
+    const rows = Array.from({ length: 48 }, (_, i) => {
+      const level = 30 + 3 * i, wave = [0, 0.3, 0, -0.3][i % 4];
+      return [unit * (level + wave * (relative ? level : 20))];
+    });
+    return core.prepareSeries({ columns: ['y'], rows }, { valueIndex: 0, period: 4, decomposition });
+  };
+  for (const unit of [1e-150, 1, 1e150]) {
+    const series = run(true, unit);
+    assert.equal(series.decomposition.method, 'multiplicative');
+    assert.match(series.decomposition.reason, /平均绝对误差/);
+    near(series.points.slice(0, 4).reduce((sum, p) => sum + p.seasonal, 0), 4);
+    for (const point of series.points) {
+      if (point.trend != null) near(point.trend * point.seasonal * point.residual / point.value, 1);
+    }
+    assert.equal(run(false, unit).decomposition.method, 'additive');
+  }
+  const manual = run(true, 1, 'additive').decomposition;
+  assert.equal(manual.recommended, 'multiplicative');
+  assert.equal(manual.method, 'additive');
+  assert.equal(run(false, 1, 'multiplicative').decomposition.method, 'multiplicative');
+});
+
+test('ties, limited evidence and nonpositive processed values do not trigger multiplicative decomposition', () => {
+  const run = (values, decomposition = 'auto', scaling = 'none') => core.prepareSeries(
+    { columns: ['y'], rows: values.map(value => [value]) }, { valueIndex: 0, period: 2, decomposition, scaling });
+  for (const values of [[1, 1, 1, 1, 1, 1], [3, 4, 2, 3], [1, 0, 1, 0, 1, 0], [1, -1, 1, -1, 1, -1]]) {
+    assert.equal(run(values).decomposition.method, 'additive');
+  }
+  for (const scaling of ['minmax', 'zscore']) {
+    const values = [1, 4, 2, 8, 3, 12, 4, 16];
+    const blocked = run(values, 'multiplicative', scaling);
+    assert.equal(blocked.decomposition.method, null);
+    assert.match(blocked.decompositionError, /大于 0/);
+    assert.ok(blocked.points.every(p => p.trend === null && p.seasonal === null && p.residual === null));
+    assert.equal(run(values, 'auto', scaling).decomposition.method, 'additive');
+  }
+});
+
 test('decomposition identifies gaps, irregular times, and insufficient cycles', () => {
   const prepare = api('prepareSeries');
   const run = rows => prepare({ columns: ['时间', '值'], rows }, { valueIndex: 1, timeIndex: 0, period: 2 });

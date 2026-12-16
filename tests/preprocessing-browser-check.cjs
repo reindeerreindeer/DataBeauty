@@ -107,29 +107,58 @@ async function check() {
       }
       if (family === "time") {
         assert.ok(!(await card.getByRole("checkbox", {name: "采样与异常核查"}).isChecked()));
+        await view.locator("[name=decomposition]").selectOption("additive");
         await card.getByRole("checkbox", {name: "插值与归一化"}).check();
+        assert.equal(await view.locator("[name=decomposition]").inputValue(), "additive");
+        await view.locator("[name=decomposition]").selectOption("auto");
       }
       const selected = {table: 9, time: 3, text: 2, image: 3, audio: 3, video: 3, multimodal: 2}[family];
       assert.equal(await card.locator(":checked").count(), selected);
       if (family === "table") {
         assert.match(await card.locator("[data-recipe-status]").innerText(), /替换/);
-        assert.equal(await view.locator(".dbt-form").isVisible(), false);
+        assert.ok(await view.locator(".dbt-form").isVisible());
+        assert.ok(await view.locator("[data-parameter-tools]").isVisible());
+        await card.locator('[data-recipe-step="异常值标记"]').click();
+        assert.match(await view.locator("[name=input] option:checked").innerText(), /缺失值填补/);
+        await view.locator("[name=factor]").fill("2.4");
+        await card.locator('[data-recipe-step="等频分箱"]').click();
+        await view.locator("[name=bins]").fill("4");
+        await card.locator('[data-recipe-step="异常值标记"]').click();
+        assert.equal(await view.locator("[name=factor]").inputValue(), "2.4");
         assert.match(await card.locator("[data-recipe-settings]").innerText(), /整行去重 → 缺失值填补 → 异常值标记/);
+      }
+      if (family === "audio" || family === "video") {
+        assert.ok(await view.locator("[data-av-form]").isVisible());
+        const step = card.locator("[data-recipe-step]");
+        const field = view.locator(family === "audio" ? "[data-av-field=thresholdDb]" : "[data-av-field=count]");
+        const value = family === "audio" ? "-40" : "3";
+        await step.last().click();
+        await field.fill(value);
+        await step.first().click();
+        await step.last().click();
+        assert.equal(await field.inputValue(), value);
       }
       await run.click();
       await card.locator("[data-recipe-run]:enabled").waitFor();
       assert.match(await card.locator("[data-recipe-status]").innerText(), /已运行/);
       if (family === "time") {
         assert.equal(await view.locator(".dbt-decomposition-output").count(), 1);
+        assert.match(await view.locator(".dbt-decomposition-output").innerText(), /推荐加性分解.*零值或负值/);
         assert.match(await view.locator(".dbt-result").innerText(), /625 个完整滑动窗口/);
       }
       if (["table","audio","video"].includes(family)) {
         const outputs = view.locator(".recipe-outputs button");
         assert.equal(await outputs.count(), selected);
+        if (family === "table") {
+          await outputs.filter({ hasText: "异常值标记" }).click();
+          assert.match(await view.locator(".dbt-result").innerText(), /2.4 × IQR/);
+        }
         await outputs.first().click();
         assert.equal(await outputs.first().getAttribute("aria-pressed"), "true");
         await outputs.last().click();
         assert.equal(await outputs.last().getAttribute("aria-pressed"), "true");
+        if (family === "video") assert.equal(await view.locator("[data-av-result] [data-av-download]").count(), 3);
+        if (family === "audio") assert.equal(await view.locator("[data-av-field=thresholdDb]").inputValue(), "-40");
       }
       if (family === "table") {
         await generate.click();

@@ -188,6 +188,31 @@ test("seasonal decomposition recovers additive periodic oscillations from equal-
   assert.deepEqual(result.evidence.plots.slice(-3), result.decomposition.plots);
 });
 
+test("groups can choose different models without mixing factor and offset columns", () => {
+  const rows = [];
+  for (let i = 0; i < 48; i++) {
+    const level = 30 + i * 3, wave = [0, .3, 0, -.3][i % 4];
+    if (i < 4) rows.push(["短", i, level]);
+    rows.push(["固定", i, level + 20 * wave], ["比例", i, level * (1 + wave)]);
+  }
+  const result = runTime({ columns: ["类别", "时间", "读数"], rows },
+    { groupIndex: 0, timeIndex: 1, valueIndex: 2, period: 4, decomposition: "auto" });
+  assert.equal(result.decomposition.method, "mixed");
+  assert.match(result.decomposition.error, /1 个分组/);
+  assert.deepEqual(result.groupPlots.map(g => g.decomposition.method), [null, "additive", "multiplicative"]);
+  const column = name => result.table.columns.indexOf(name);
+  for (const row of result.table.rows) {
+    assert.equal(row.length, result.table.columns.length);
+    assert.equal(row[column("类别")], row[0]);
+    assert.equal(row[column("季节因子")] != null, row[0] === "比例");
+    assert.equal(row[column("季节项")] != null, row[0] === "固定");
+    assert.equal(row[column("分解方式")], ({ 短: null, 固定: "加性分解", 比例: "乘性分解" })[row[0]]);
+  }
+  const choices = result.evidence.tables.find(t => t.title === "各组分解选择");
+  assert.match(choices.rows[2][2], /推荐乘性分解/);
+  assert.ok(result.evidence.plots.some(p => p.title === "比例 · 季节因子"));
+});
+
 test("turning off decomposition excludes components even with a retained period", () => {
   const table = { columns: ["t", "读数"], rows: [[0, 2], [1, 3], [2, 2], [3, 3]] };
   const result = runTime(table, { timeIndex: 0, valueIndex: 1, decomposition: "none", period: 2 });
